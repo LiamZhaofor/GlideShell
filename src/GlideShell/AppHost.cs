@@ -71,6 +71,7 @@ internal sealed partial class AppHost
     private MouseButtonGestures? _mouseGestures;
     private OverviewPresenter _presenter = null!;
     private OverviewController _overview = null!;
+    private NativeShowDesktopGesture _nativeDesktop = null!;
     private SwitcherPresenter _switcherPresenter = null!;
     private SwitcherController _switcher = null!;
     private VirtualDesktopService _virtualDesktops = null!;
@@ -107,6 +108,9 @@ internal sealed partial class AppHost
         _overview = new OverviewController(_presenter, () => _config.Overview);
         _presenter.Attach(_overview);
         _overview.DesktopShown = _presenter.DesktopShownNow;
+        // 显示桌面用系统动画时（#6）：四指上下滑 / 触发角等于点任务栏的「显示桌面」按钮。
+        // 「桌面显示着没有」不能只看我们自己最小化的窗口（系统显示的不在我们手里），加上前台是不是桌面
+        _nativeDesktop = new NativeShowDesktopGesture(_presenter.DesktopShowingNow, () => ShellDesktop.Toggle(), _overview.DesktopGesture);
         _foreground.RawChanged += _presenter.OnForegroundChanged;
         _overviewBrowse = new OverviewBrowse(_presenter, () => _config.Switcher);
         _switcherPresenter = new SwitcherPresenter(_ui, _sharedThumbnails, () => _config.Overview.CardRadius);
@@ -219,7 +223,7 @@ internal sealed partial class AppHost
         GestureAction.SwitchDesktops when _virtualDesktops.Available && _config.Desktops.Enabled =>
             _overview.IsVisible && _overview.Desktops.Count >= 2 ? _overview.DesktopSwipe : _desktopSwitch,
         GestureAction.Drag => _drag,
-        GestureAction.ShowDesktop => _overview.DesktopGesture,
+        GestureAction.ShowDesktop => _config.Desktops.NativeShowDesktop ? _nativeDesktop : _overview.DesktopGesture,
         _ => null,
     };
 
@@ -556,7 +560,8 @@ internal sealed partial class AppHost
                 else _overview.Open(now, OverviewMode.App);
                 break;
             case HotCornerAction.ShowDesktop:
-                _overview.ToggleDesktop(now);
+                if (_config.Desktops.NativeShowDesktop) _nativeDesktop.Toggle();
+                else _overview.ToggleDesktop(now);
                 break;
         }
     }

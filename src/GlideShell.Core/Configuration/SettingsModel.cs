@@ -79,6 +79,9 @@ public sealed record SettingsModel
     public bool AppWindows { get; init; }
     public bool TakeOverDesktopHotkeys { get; init; }
 
+    /// <summary>显示桌面用系统的动画（等于点任务栏的「显示桌面」按钮）。</summary>
+    public bool NativeShowDesktop { get; init; }
+
     public bool TakeOverAltTab { get; init; }
 
     public bool CheckUpdates { get; init; }
@@ -184,6 +187,7 @@ public sealed record SettingsModel
             SearchExtraApps = [.. c.Overview.SearchExtraApps],
             AppWindows = c.Overview.AppWindows,
             TakeOverDesktopHotkeys = c.Desktops.TakeOverHotkeys,
+            NativeShowDesktop = c.Desktops.NativeShowDesktop,
             TakeOverAltTab = c.Switcher.TakeOverAltTab,
             CheckUpdates = c.Updates.Check,
             ThreeFingerTapMiddleClick = c.ThreeFingerTapMiddleClick,
@@ -271,7 +275,7 @@ public sealed record SettingsModel
             Mouse = c.Mouse with { Button = MouseButton, Sensitivity = MouseSensitivity },
             Switcher = c.Switcher with { MmPerWindow = MmPerWindow, TakeOverAltTab = TakeOverAltTab },
             // 界面用「系统默认」表达不接管切桌面，旧的 Enabled 开关统一置为 true，免得两处说法不一致
-            Desktops = c.Desktops with { TravelMm = DesktopTravelMm, Enabled = true, TakeOverHotkeys = TakeOverDesktopHotkeys },
+            Desktops = c.Desktops with { TravelMm = DesktopTravelMm, Enabled = true, TakeOverHotkeys = TakeOverDesktopHotkeys, NativeShowDesktop = NativeShowDesktop },
             HotCorners = c.HotCorners with { TopLeft = HotCorners[0], TopRight = HotCorners[1], BottomLeft = HotCorners[2], BottomRight = HotCorners[3] },
             Drag = c.Drag with { PixelsPerMm = DragPixelsPerMm, Acceleration = DragAcceleration },
             ExcludedProcesses = [.. ExcludedProcesses],

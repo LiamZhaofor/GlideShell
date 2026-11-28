@@ -118,6 +118,7 @@
 | `enabled` | `true` | — | 由 GlideShell 接管四指横滑。关掉后交还 Windows 原生切桌面（原生本身也跟手，只是没有松手速度与弹簧）。虚拟桌面接口自检不通过时自动视为关闭 |
 | `travelMm` | 55 | 10–150 | 横滑多少毫米整整切过一个桌面 |
 | `takeOverHotkeys` | `true` | — | Ctrl+Win+←/→ 也用 GlideShell 的切桌面动画（替代系统动画，连按会接着切）；总览展开时改为在总览里翻页。随 `enabled` 一起生效 |
+| `nativeShowDesktop` | `false` | — | 显示桌面（四指下滑、触发角）用系统的动画：等于点任务栏最右边的「显示桌面」按钮，窗口按 Windows 自己的方式收起 / 拉回。关掉则用 GlideShell 的推开动画：窗口跟着手指滑到屏幕外 |
 | `spring` | 0.32 / 0.92 | — | 松手后的弹簧 |
 
 ## 触发角 `hotCorners`

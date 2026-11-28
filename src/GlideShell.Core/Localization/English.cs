@@ -306,6 +306,9 @@ internal static class English
             "Hold Alt and press Tab to select the next window, release Alt to switch; a quick tap goes straight back to the previous window",
         ["键盘切换桌面也跟手"] = "Animated desktop switching from the keyboard",
         ["Ctrl+Win+←/→ 用 GlideShell 的切换动画；总览开着时改为在总览里翻页"] = "Ctrl+Win+←/→ uses GlideShell's switching animation; with the overview open it pages the overview instead",
+        ["显示桌面用系统的动画"] = "Use the system's show-desktop animation",
+        ["四指下滑显示桌面、触发角显示桌面时，按 Windows 自己的方式收起窗口（等于点任务栏最右边的按钮）；关掉则窗口跟着手指滑出屏幕"] =
+            "Shows the desktop the way Windows does (same as the button at the far right of the taskbar) for the four-finger down swipe and hot corners; turn this off to have the windows follow your fingers off the screen",
         ["高级"] = "Advanced",
         ["出现画面问题时才需要改"] = "Only needed if you see visual glitches",
         ["高刷新率屏幕上更流畅、能画出与系统一致的窗口阴影。总览或切换时画面异常可以关掉试试"] =

@@ -1,4 +1,5 @@
 using GlideShell.Core.Geometry;
+using GlideShell.Core.Ui;
 using GlideShell.Platform.Native;
 using static GlideShell.Core.Localization.L;
 
@@ -105,7 +106,7 @@ internal sealed class Item(ItemKind kind, string key)
 
     /// <summary>能获得键盘焦点、能点。</summary>
     public bool Interactive => Enabled && Kind is ItemKind.Nav or ItemKind.Toggle or ItemKind.Dropdown or ItemKind.Slider or ItemKind.Segmented
-        or ItemKind.Button or ItemKind.AccentButton or ItemKind.Expander or ItemKind.Corner or ItemKind.Hotkey;
+        or ItemKind.Button or ItemKind.AccentButton or ItemKind.Expander or ItemKind.Corner or ItemKind.Hotkey or ItemKind.EditBox;
 
     /// <summary>分段控件（屏幕上在 <paramref name="r"/>）里第 <paramref name="i"/> 段的矩形。</summary>
     public RectD Segment(RectD r, int i)
@@ -123,7 +124,10 @@ internal static class ItemPainter
     /// <param name="pressed">正按着它。</param>
     /// <param name="focus">键盘焦点在它上面（画焦点框）。</param>
     /// <param name="anim">开关滑块的位置（0 关 ~ 1 开），用于过渡动画。</param>
-    public static void Paint(UiCanvas c, FluentTheme t, double s, Item it, RectD r, bool hover, bool pressed, bool focus, double anim)
+    /// <param name="field">输入框里的文字与光标（<see cref="ItemKind.EditBox"/> 用）。</param>
+    /// <param name="caretOn">光标这一拍是否亮着（闪烁）。</param>
+    public static void Paint(UiCanvas c, FluentTheme t, double s, Item it, RectD r, bool hover, bool pressed, bool focus, double anim,
+        TextField? field = null, bool caretOn = false)
     {
         var body = new UiFont(FluentTheme.Font, 14 * s);
         var caption = new UiFont(FluentTheme.Font, 12 * s, 400, Wrap: true);
@@ -289,10 +293,29 @@ internal static class ItemPainter
                 PaintGesture(c, t, s, it, r);
                 break;
             case ItemKind.EditBox:
-                c.Fill(r, radius, t.Dark ? new D2D.ColorF(45 / 255f, 45 / 255f, 45 / 255f, 1) : new D2D.ColorF(1, 1, 1, 1));
-                c.Stroke(r, radius, 1, t.ControlStroke);
-                c.Fill(new RectD(r.Left + radius, r.Bottom - 1 * s, r.Width - 2 * radius, 1 * s), 0, t.StrongStroke);
+            {
+                // 输入框自己画（不再放系统的 EDIT 子窗口：Mica + 自绘窗口里那样字的颜色几乎看不见）
+                var box = t.Dark ? new D2D.ColorF(45 / 255f, 45 / 255f, 45 / 255f, 1) : new D2D.ColorF(1, 1, 1, 1);
+                c.Fill(r, radius, hover && !focus ? Mix(box, t.TextPrimary, 0.03) : box);
+                c.Stroke(r, radius, 1, focus ? t.Accent : t.ControlStroke);
+                c.Fill(new RectD(r.Left + radius, r.Bottom - (focus ? 2 : 1) * s, r.Width - 2 * radius, (focus ? 2 : 1) * s), 0, focus ? t.Accent : t.StrongStroke);
+                var inner = new RectD(r.Left + 11 * s, r.Top + 3 * s, Math.Max(1 * s, r.Width - 22 * s), r.Height - 6 * s);
+                string typed = field?.Text ?? "";
+                if (typed.Length == 0)
+                {
+                    c.Text(it.Text, inner, body, t.TextTertiary);
+                    if (focus && caretOn) c.Fill(new RectD(inner.Left, inner.Top + 3 * s, Math.Max(1, 1.5 * s), inner.Height - 6 * s), 0, t.TextPrimary);
+                    break;
+                }
+                var (caretX, _) = c.Measure(typed[..Math.Clamp(field!.Caret, 0, typed.Length)], body, 10000);
+                double shift = Math.Max(0, caretX - inner.Width + 2 * s); // 字比框长：跟着光标往左滚
+                c.PushClip(inner);
+                c.Text(typed, new RectD(inner.Left - shift, inner.Top, inner.Width + shift + 2 * s, inner.Height), body, t.TextPrimary);
+                if (focus && caretOn)
+                    c.Fill(new RectD(inner.Left - shift + caretX, inner.Top + 3 * s, Math.Max(1, 1.5 * s), inner.Height - 6 * s), 0, t.TextPrimary);
+                c.PopClip();
                 break;
+            }
             case ItemKind.Screen:
             {
                 // 显示器示意：细边框 + 浅色「桌面」+ 任务栏 + 底座

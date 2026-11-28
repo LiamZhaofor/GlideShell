@@ -113,6 +113,12 @@ public sealed record DesktopConfig
     /// <summary>Ctrl+Win+←/→ 也用 GlideShell 的切桌面动画（替代系统动画）；总览展开时改为在总览里翻页。</summary>
     public bool TakeOverHotkeys { get; set; } = true;
 
+    /// <summary>
+    /// 显示桌面（四指下滑、触发角）用系统的动画：等于点任务栏最右边的「显示桌面」按钮，窗口按 Windows 自己的方式收起。
+    /// 关掉（默认）用 GlideShell 的推开动画：窗口跟着手指滑到屏幕外。
+    /// </summary>
+    public bool NativeShowDesktop { get; set; }
+
     public SpringConfig Spring { get; set; } = new() { Response = 0.32, DampingRatio = 0.92 };
 }
 

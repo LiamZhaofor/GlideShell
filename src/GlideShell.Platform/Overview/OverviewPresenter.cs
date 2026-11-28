@@ -139,6 +139,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     private Dictionary<nint, RectD> _desktopHiddenRects = []; // UI 线程：它们最小化前的真实位置（拉回时飞回这里）
     private bool _desktopPullBack; // UI 线程：本次会话是把窗口拉回来（从进度 1 开始）
     private nint[] _desktopRestoring = []; // UI 线程：收起时正在还原的窗口
+    private int _commitGeneration; // UI 线程：每次落定 +1；等窗口最小化的定时检查发现换了代数就不再做
 
     /// <param name="desktops">虚拟桌面服务；为 null 或自检不通过时没有桌面条。</param>
     public OverviewPresenter(UiThread ui, Func<OverviewConfig> config, SharedThumbnailSource shared, VirtualDesktopService? desktops = null)
@@ -645,6 +646,12 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     }
 
     /// <summary>
+    /// 桌面是不是正在显示（系统动画版显示桌面用，输入线程调用）：我们自己最小化的那些窗口都还最小化着、前台是桌面，
+    /// 或者前台本来就是桌面——后者是用任务栏按钮 / Win+D 显示的，我们手里没有最小化过的窗口，靠前台判断。
+    /// </summary>
+    public bool DesktopShowingNow() => DesktopShownNow() || IsDesktopForeground();
+
+    /// <summary>
     /// 显示桌面：在预热好的场景上把每个窗口的「平铺位」设成推出屏幕的位置（<see cref="OverviewScene.PushAside"/>），
     /// 没有桌面条、不分页、背景不变暗。拉回时上次最小化的那些窗口按没最小化处理（从屏幕外滑回原位）。
     /// </summary>
@@ -688,6 +695,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     {
         // 落定到这里之间又开始了新手势（例如四指下滑后马上上滑）：先不动窗口，等那个手势落定再说
         if (!_shown || !Controller.IsSettledOpen) return;
+        int generation = ++_commitGeneration;
         nint[] hide;
         if (_desktopPullBack)
         {
@@ -703,10 +711,31 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         }
         _desktopRestoring = [];
         foreach (var h in hide) WindowActivator.MinimizeQuietly(h);
-        long until = Environment.TickCount64 + 600;
-        while (Environment.TickCount64 < until && hide.Any(h => User32.IsWindow(h) && !User32.IsIconic(h))) Dwmapi.DwmFlush();
-        foreach (var h in hide) WindowActivator.EnableTransitions(h);
         _desktopHidden = hide;
+        FinalizeDesktopCommit(hide, generation, waits: 0);
+    }
+
+    /// <summary>
+    /// 等窗口都真正最小化了再恢复动画、撤层。异步最小化在慢机器（虚拟机、低配 GPU）上可能超过半秒：
+    /// 以前等 600ms 就撤层，窗口还在飞、盖层一撤就看见它们跳到任务栏（#6）。现在先忙等一下（常见的快路径），
+    /// 还没完就把检查交给 UI 线程的定时器，覆盖层一直盖着；最后一帧仍然是壁纸 + 桌面图标，撤层无跳变。
+    /// </summary>
+    private void FinalizeDesktopCommit(nint[] hide, int generation, int waits)
+    {
+        long until = Environment.TickCount64 + 500;
+        while (Environment.TickCount64 < until && AnyNotIconic(hide)) Dwmapi.DwmFlush();
+        if (AnyNotIconic(hide))
+        {
+            // 最多再等约 2 秒；实在不最小化（程序没响应）就按现状撤层，不能让桌面一直盖着
+            if (waits < 8 && generation == _commitGeneration && _shown)
+            {
+                _ui.PostDelayed(50, () => FinalizeDesktopCommit(hide, generation, waits + 1));
+                return;
+            }
+            Log.Warn($"显示桌面：{hide.Count(h => User32.IsWindow(h) && !User32.IsIconic(h))} 个窗口迟迟没有最小化，按现状撤层");
+        }
+        if (generation != _commitGeneration || !_shown) return;
+        foreach (var h in hide) WindowActivator.EnableTransitions(h);
         if (!Controller.IsSettledOpen)
         {
             // 最小化途中用户已经开始往回拉：转成拉回会话（在覆盖层下面还原），覆盖层留着继续跟手
@@ -723,6 +752,8 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         Controller.EndDesktop();
         Log.Info(_desktopPullBack ? "显示桌面：没有拉回，桌面仍显示" : $"显示桌面：已最小化 {hide.Length} 个窗口");
     }
+
+    private static bool AnyNotIconic(nint[] hide) => hide.Any(h => User32.IsWindow(h) && !User32.IsIconic(h));
 
     /// <summary>显示桌面后拉回（会话一开始）：从下往上依次还原，最上层的最后还原、成为前台；收起落定时等它们都还原到位再撤层。</summary>
     private void RestoreDesktopWindows()

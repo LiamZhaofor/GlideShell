@@ -7,12 +7,12 @@ using GlideShell.Platform.Shell;
 namespace GlideShell.Platform.Ui;
 
 /// <summary>
-/// 触发角：在 UI 线程上每 40ms 读一次指针位置交给 <see cref="HotCornerDetector"/>（比全局鼠标钩子省事，也不会拖慢系统的鼠标输入）。
+/// 触发角：在 UI 线程上每 16ms 读一次指针位置交给 <see cref="HotCornerDetector"/>（一下屏幕刷新；比全局鼠标钩子省事，也不会拖慢系统的鼠标输入）。
 /// 没有设置任何角时不轮询。显示器布局每 2 秒重读一次。
 /// </summary>
 public sealed unsafe class HotCornerWatcher : IDisposable
 {
-    private const int IntervalMs = 40;
+    private const int IntervalMs = 16;
     private const uint VkLButton = 0x01, VkRButton = 0x02, VkMButton = 0x04;
 
     private readonly UiThread _ui;

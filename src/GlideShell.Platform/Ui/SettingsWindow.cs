@@ -1,6 +1,8 @@
 using System.Runtime.InteropServices;
 using GlideShell.Core.Configuration;
 using GlideShell.Core.Geometry;
+using GlideShell.Core.Ui;
+using GlideShell.Platform.Diagnostics;
 using GlideShell.Platform.Native;
 using GlideShell.Platform.Ui.Settings;
 using GlideShell.Core.Localization;
@@ -44,6 +46,7 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
     private const double NavWidthDip = 280, ContentMaxDip = 960;
     private const uint Style = 0x00CF0000; // WS_OVERLAPPEDWINDOW
     private const int SaveDelayMs = 350;
+    private const uint CaretBlinkMs = 530; // 输入光标的闪烁周期
 
     private static SettingsWindow? s_current;
 
@@ -65,8 +68,8 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
     private IReadOnlyList<string> _problems = [];
     private int _saveGeneration;
     private bool _savePending;
-    private nint _edit, _editFont, _editBrush; // 「输入进程名」用系统的编辑框
-    private RectD? _editRect;
+    private readonly TextField _field = new(); // 「输入进程名」：自己画的输入框
+    private bool _caretOn = true, _caretTimer;
 
     private SettingsWindow(UiThread ui, SettingsModel model, SettingsEnvironment env)
     {
@@ -153,9 +156,6 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
                 Dwmapi.DwmExtendFrameIntoClientArea(Handle, &margins) == 0 &&
                 Dwmapi.DwmSetWindowAttribute(Handle, Dwmapi.DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(int)) == 0;
         DarkMenus(_theme.Dark);
-        if (_editBrush != 0) Gdi32.DeleteObject(_editBrush);
-        _editBrush = Gdi32.CreateSolidBrush(_theme.Dark ? Gdi32.Rgb(45, 45, 45) : Gdi32.Rgb(255, 255, 255));
-        if (_edit != 0) User32.InvalidateRect(_edit, null, 1);
     }
 
     /// <summary>未公开的 uxtheme#135 SetPreferredAppMode：弹出菜单跟随深色。没有就算了。</summary>
@@ -190,7 +190,6 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
         }
 
         _items.Clear();
-        _editRect = null;
         if (_canvas is not null)
         {
             double left = NavWidthDip * s + 28 * s;
@@ -200,7 +199,6 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
             _contentHeight = b.Y + 40 * s;
         }
         _scroll = Math.Clamp(_scroll, 0, Math.Max(0, _contentHeight - h));
-        PlaceEdit();
         User32.InvalidateRect(Handle, null, 0);
     }
 
@@ -304,7 +302,10 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
             double target = it.On?.Invoke() == true ? 1 : 0;
             if (!_anim.TryGetValue(it.Key, out anim)) _anim[it.Key] = anim = target;
         }
-        ItemPainter.Paint(_canvas!, _theme, S, it, OnScreen(it), it.Key == _hover, it.Key == _pressed, _keyboardFocus && it.Key == _focus, anim);
+        // 输入框点一下就进入编辑：不要求键盘焦点（否则点完不闪光标、看不出能打字）
+        bool typing = it.Kind == ItemKind.EditBox && it.Key == _focus;
+        ItemPainter.Paint(_canvas!, _theme, S, it, OnScreen(it), it.Key == _hover, it.Key == _pressed, typing || (_keyboardFocus && it.Key == _focus), anim,
+            _field, _caretOn);
     }
 
     // ---------- 交互 ----------
@@ -354,6 +355,7 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
         User32.SetFocus(Handle);
         if (it is null) return;
         _focus = it.Key;
+        UpdateCaretTimer();
         User32.SetCapture(Handle);
         if (it.Kind == ItemKind.Slider) SetSlider(it, x);
         User32.InvalidateRect(Handle, null, 0);
@@ -431,13 +433,41 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
         double before = _scroll;
         _scroll = Math.Clamp(_scroll - delta / 120.0 * 64 * S, 0, Math.Max(0, _contentHeight - ContentArea.Height));
         if (_scroll == before) return;
-        PlaceEdit();
         User32.InvalidateRect(Handle, null, 0);
     }
 
     private bool OnKey(uint vk)
     {
         var focused = Find(_focus);
+        if (focused is { Kind: ItemKind.EditBox })
+        {
+            // 输入框里的按键（文字本身走 WM_CHAR，这里只管编辑）
+            switch (vk)
+            {
+                case 0x08: // Backspace
+                    return EditField(_field.Backspace);
+                case 0x2E: // Delete
+                    return EditField(_field.DeleteForward);
+                case 0x25: // ←
+                    return EditField(() => _field.MoveCaret(-1));
+                case 0x27: // →
+                    return EditField(() => _field.MoveCaret(1));
+                case 0x24: // Home
+                    return EditField(_field.Home);
+                case 0x23: // End
+                    return EditField(_field.End);
+                case 0x56 when GetKeyState(0x11) < 0: // Ctrl+V
+                    return EditField(() => _field.Insert(SystemInfo.ClipboardText() ?? ""));
+                case 0x0D: // 回车 = 添加
+                    AddTyped();
+                    return true;
+                case 0x1B: // Esc = 退出输入（不关窗口）
+                    _focus = null;
+                    UpdateCaretTimer();
+                    User32.InvalidateRect(Handle, null, 0);
+                    return true;
+            }
+        }
         switch (vk)
         {
             case 0x09: // Tab
@@ -449,6 +479,7 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
                 i = back ? (i <= 0 ? list.Count - 1 : i - 1) : (i + 1) % list.Count;
                 _focus = list[i].Key;
                 _keyboardFocus = true;
+                UpdateCaretTimer();
                 ScrollIntoView(list[i]);
                 User32.InvalidateRect(Handle, null, 0);
                 return true;
@@ -474,6 +505,7 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
                 Page = next;
                 _focus = $"nav{next}";
                 _keyboardFocus = true;
+                UpdateCaretTimer();
                 return true;
             }
             case 0x1B: // Esc
@@ -490,7 +522,6 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
         double top = it.Rect.Top - 16 * S, bottom = it.Rect.Bottom + 16 * S;
         if (top < _scroll) _scroll = Math.Max(0, top);
         else if (bottom > _scroll + content.Height) _scroll = bottom - content.Height;
-        PlaceEdit();
     }
 
     /// <summary>
@@ -559,55 +590,62 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
 
     private UiLanguage _shownLanguage = L.Language;
 
-    /// <summary>保存后界面语言变了（设置里换了语言）：窗口标题、编辑框提示跟着换，返回 true 让调用方重新布局。</summary>
+    /// <summary>保存后界面语言变了（设置里换了语言）：窗口标题跟着换，返回 true 让调用方重新布局。</summary>
     private bool ApplyLanguage()
     {
         if (L.Language == _shownLanguage) return false;
         _shownLanguage = L.Language;
         User32.SetWindowTextW(Handle, T("GlideShell 设置"));
-        if (_edit != 0)
-            fixed (char* hint = T("例如 mstsc")) User32.SendMessageW(_edit, 0x1501 /* EM_SETCUEBANNER */, 1, (nint)hint);
         return true;
     }
 
-    // ---------- 「输入进程名」编辑框 ----------
+    // ---------- 「输入进程名」输入框（自己画） ----------
 
-    private void PlaceEdit()
+    /// <summary>改了一个字：光标立刻亮着、闪烁重新计时。</summary>
+    private bool EditField(Func<bool> edit)
     {
-        if (_editRect is not { } r)
-        {
-            if (_edit != 0) User32.ShowWindow(_edit, User32.SW_HIDE);
-            return;
-        }
-        if (_edit == 0)
-        {
-            fixed (char* cls = "EDIT")
-                _edit = User32.CreateWindowExW(0, cls, null, User32.WS_CHILD | User32.WS_TABSTOP | 0x0080 /* ES_AUTOHSCROLL */, 0, 0, 10, 10, Handle, 900,
-                    Kernel32.GetModuleHandleW(null), 0);
-            fixed (char* hint = T("例如 mstsc")) User32.SendMessageW(_edit, 0x1501 /* EM_SETCUEBANNER */, 1, (nint)hint);
-        }
-        if (_editFont != 0) Gdi32.DeleteObject(_editFont);
-        _editFont = Gdi32.CreateFontW(-(int)Math.Round(14 * S), 0, 0, 0, Gdi32.FW_NORMAL, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
-        User32.SendMessageW(_edit, User32.WM_SETFONT, _editFont, 1);
-        var screen = r.Offset(0, -_scroll).Inflate(-10 * S, -7 * S);
-        var content = ContentArea;
-        bool visible = screen.Top >= content.Top && screen.Bottom <= content.Bottom;
-        User32.SetWindowPos(_edit, 0, (int)screen.Left, (int)screen.Top, (int)screen.Width, (int)screen.Height,
-            User32.SWP_NOZORDER | User32.SWP_NOACTIVATE | (visible ? User32.SWP_SHOWWINDOW : 0x0080u /* SWP_HIDEWINDOW */));
+        _caretOn = true;
+        if (_caretTimer) SetTimer(Handle, 2, CaretBlinkMs, 0); // 重新计时
+        edit();
+        User32.InvalidateRect(Handle, null, 0);
+        return true;
     }
 
-    private string EditText()
+    /// <summary>焦点进出输入框时开关光标闪烁。</summary>
+    private void UpdateCaretTimer()
     {
-        if (_edit == 0) return "";
-        int len = User32.GetWindowTextLengthW(_edit);
-        if (len <= 0) return "";
-        var buffer = new char[len + 1];
-        fixed (char* p = buffer) return new string(p, 0, User32.GetWindowTextW(_edit, p, buffer.Length));
+        bool typing = Find(_focus) is { Kind: ItemKind.EditBox };
+        if (typing == _caretTimer) return;
+        _caretTimer = typing;
+        if (typing)
+        {
+            _caretOn = true;
+            SetTimer(Handle, 2, CaretBlinkMs, 0);
+        }
+        else
+        {
+            KillTimer(Handle, 2);
+            _caretOn = true;
+        }
     }
 
-    private void ClearEdit()
+    /// <summary>「添加」按钮 / 回车：把框里的名字加进排除列表，然后清空。</summary>
+    private void AddTyped()
     {
-        if (_edit != 0) User32.SetWindowTextW(_edit, "");
+        string name = _field.Text.Trim();
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+        if (name.Length == 0) return;
+        _field.Clear();
+        _caretOn = true;
+        AddExcluded(name);
+    }
+
+    /// <summary>输入框里的文字（WM_CHAR）：可打印字符插到光标处；退格也走这条（部分输入法 / 布局这样发）。</summary>
+    private void OnChar(char c)
+    {
+        if (Find(_focus) is not { Kind: ItemKind.EditBox }) return;
+        if (c == '\b') EditField(_field.Backspace);
+        else if (c >= ' ' && c != '\x7f') EditField(() => _field.Insert(c.ToString()));
     }
 
     // ---------- 窗口消息 ----------
@@ -666,16 +704,20 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
                 return 0;
             case 0x0100 /* WM_KEYDOWN */:
                 return OnKey((uint)wParam) ? 0 : null;
+            case 0x0102 /* WM_CHAR */:
+                OnChar((char)wParam);
+                return 0;
             case 0x0113 /* WM_TIMER */:
-                OnTimer();
+                if (wParam == 2)
+                {
+                    _caretOn = !_caretOn; // 输入光标闪烁
+                    User32.InvalidateRect(Handle, null, 0);
+                }
+                else OnTimer();
                 return 0;
             case 0x0020 /* WM_SETCURSOR */ when wParam == Handle && (lParam & 0xFFFF) == 1 /* HTCLIENT */:
                 User32.SetCursor(User32.LoadCursorW(0, User32.IDC_ARROW));
                 return 1;
-            case 0x0133 /* WM_CTLCOLOREDIT */:
-                Gdi32.SetTextColor(wParam, _theme.Dark ? Gdi32.Rgb(255, 255, 255) : Gdi32.Rgb(26, 26, 26));
-                Gdi32.SetBkColor(wParam, _theme.Dark ? Gdi32.Rgb(45, 45, 45) : Gdi32.Rgb(255, 255, 255));
-                return _editBrush;
             case 0x001A /* WM_SETTINGCHANGE */:
             case 0x031A /* WM_THEMECHANGED */:
             case 0x0320 /* WM_DWMCOLORIZATIONCOLORCHANGED */:
@@ -701,9 +743,6 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
         StopRecording();
         SaveNow(); // 还没写的改动现在写
         if (ReferenceEquals(s_current, this)) s_current = null;
-        if (_editFont != 0) Gdi32.DeleteObject(_editFont);
-        if (_editBrush != 0) Gdi32.DeleteObject(_editBrush);
-        _editFont = _editBrush = 0;
         _canvas?.Dispose();
     }
 

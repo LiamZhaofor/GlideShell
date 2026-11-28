@@ -200,6 +200,9 @@ public sealed partial class SettingsWindow
         b.Card("desktopKeys", Icons.Keyboard, T("键盘切换桌面也跟手"), T("Ctrl+Win+←/→ 用 GlideShell 的切换动画；总览开着时改为在总览里翻页"),
             Toggle("desktopKeysT", () => _model.TakeOverDesktopHotkeys, v => _model = _model with { TakeOverDesktopHotkeys = v }, _env.DesktopsAvailable), 96,
             enabled: _env.DesktopsAvailable);
+        b.Card("nativeDesktop", Icons.Desktop, T("显示桌面用系统的动画"),
+            T("四指下滑显示桌面、触发角显示桌面时，按 Windows 自己的方式收起窗口（等于点任务栏最右边的按钮）；关掉则窗口跟着手指滑出屏幕"),
+            Toggle("nativeDesktopT", () => _model.NativeShowDesktop, v => _model = _model with { NativeShowDesktop = v }), 96);
 
         bool adv = _expanded.Contains("ovAdv");
         b.Card("ovAdv", Icons.Settings, T("高级"), T("出现画面问题时才需要改"), expander: true, expanded: adv);
@@ -271,13 +274,12 @@ public sealed partial class SettingsWindow
 
         b.Section(T("添加"));
         b.Card("addRunning", Icons.Add, T("从正在运行的程序里选"), T("列出现在开着窗口的程序"), Button("addRunningB", T("选择…"), PickRunning), b.ButtonWidthDip(T("选择…")));
-        // 手动输入：系统的编辑框 + 「添加」按钮
+        // 手动输入：自己画的输入框 + 「添加」按钮
         double s = b.S, editW = 220, buttonW = b.ButtonWidthDip(T("添加"));
-        var box = new Item(ItemKind.EditBox, "editBox");
+        var box = new Item(ItemKind.EditBox, "editBox") { Text = T("例如 mstsc") };
         var card = b.Card("addManual", Icons.Document, T("输入进程名"), T("不带 .exe，例如远程桌面是 mstsc"), box, editW + 8 + buttonW);
         var area = box.Rect;
         box.Rect = new RectD(area.Left, area.Top, editW * s, area.Height);
-        _editRect = box.Rect;
         b.Items.Add(new Item(ItemKind.AccentButton, "addManualB")
         {
             Rect = new RectD(area.Right - buttonW * s, area.Top, buttonW * s, area.Height), Text = T("添加"), Click = AddTyped,
@@ -302,15 +304,6 @@ public sealed partial class SettingsWindow
         int k = ShowMenu(candidates, -1, anchor.Left, anchor.Bottom + 4 * S);
         if (k < 0 || running.Count == 0 || !running.Contains(candidates[k])) return;
         AddExcluded(candidates[k]);
-    }
-
-    private void AddTyped()
-    {
-        string name = EditText().Trim();
-        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
-        if (name.Length == 0) return;
-        ClearEdit();
-        AddExcluded(name);
     }
 
     private void AddExcluded(string name)
