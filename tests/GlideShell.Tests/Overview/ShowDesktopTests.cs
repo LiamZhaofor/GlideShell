@@ -212,12 +212,13 @@ public class ShowDesktopTests
     // ---------- 触发角 ----------
 
     private static readonly HotCornersConfig Corners = new() { TopLeft = HotCornerAction.Overview, BottomRight = HotCornerAction.ShowDesktop, DwellMs = 100 };
+    private static readonly HotCornerScreen[] Screens = [new(new RectD(0, 0, 2560, 1600), 1)];
 
     [Fact]
     public void Hot_corner_fires_once_after_dwelling_and_rearms_after_leaving()
     {
         var d = new HotCornerDetector();
-        var screens = new[] { new RectD(0, 0, 2560, 1600) };
+        var screens = Screens;
         Assert.Equal(HotCornerAction.None, d.Update(0, 0, false, 0, screens, Corners));
         Assert.Equal(HotCornerAction.None, d.Update(0, 0, false, 50_000, screens, Corners)); // 还没停够
         Assert.Equal(HotCornerAction.Overview, d.Update(1, 0, false, 120_000, screens, Corners));
@@ -235,11 +236,40 @@ public class ShowDesktopTests
     }
 
     [Fact]
+    public void Hot_corner_rearms_once_the_pointer_leaves_the_area()
+    {
+        // #9：以前要离开角落 24px（单轴）才重新可触发，只离开一小段就回来，角落像是失灵了。
+        // 现在离开触发区就算离开，回来再停够时间又能触发。
+        var d = new HotCornerDetector();
+        Assert.Equal(HotCornerAction.None, d.Update(0, 0, false, 0, Screens, Corners));
+        Assert.Equal(HotCornerAction.Overview, d.Update(0, 0, false, 120_000, Screens, Corners));
+        Assert.Equal(HotCornerAction.None, d.Update(9, 9, false, 200_000, Screens, Corners)); // 还在触发区里：不重新计
+        Assert.Equal(HotCornerAction.None, d.Update(0, 0, false, 300_000, Screens, Corners));
+        Assert.Equal(HotCornerAction.None, d.Update(15, 8, false, 400_000, Screens, Corners)); // 离开触发区（单轴只挪了 15px）
+        d.Update(0, 0, false, 500_000, Screens, Corners);
+        Assert.Equal(HotCornerAction.Overview, d.Update(0, 0, false, 650_000, Screens, Corners));
+    }
+
+    [Fact]
+    public void Hot_corner_area_is_dip_sized_and_scales_with_the_monitor()
+    {
+        var corners = Corners with { AreaDip = 10 };
+        Assert.Equal((0, 0), HotCornerDetector.Find(10, 10, [new(new RectD(0, 0, 2560, 1600), 1)], corners.AreaDip));
+        Assert.Equal((-1, -1), HotCornerDetector.Find(11, 10, [new(new RectD(0, 0, 2560, 1600), 1)], corners.AreaDip));
+        // 200% 缩放：10 DIP = 20px
+        Assert.Equal((0, 0), HotCornerDetector.Find(20, 20, [new(new RectD(0, 0, 3840, 2400), 2)], corners.AreaDip));
+        Assert.Equal((-1, -1), HotCornerDetector.Find(21, 20, [new(new RectD(0, 0, 3840, 2400), 2)], corners.AreaDip));
+        // 触发区是可以调的
+        Assert.Equal((0, 0), HotCornerDetector.Find(30, 30, [new(new RectD(0, 0, 2560, 1600), 1)], 30));
+    }
+
+    [Fact]
     public void Corners_where_two_screens_meet_are_not_hot()
     {
-        var screens = new[] { new RectD(0, 0, 2560, 1600), new RectD(2560, 0, 1920, 1080) };
-        Assert.Equal((-1, -1), HotCornerDetector.Find(2559, 0, screens)); // 主屏右上角：右边接着副屏，指针会滑过去
-        Assert.Equal((1, 1), HotCornerDetector.Find(4479, 0, screens)); // 副屏右上角
-        Assert.Equal((0, 3), HotCornerDetector.Find(2559, 1599, screens)); // 主屏右下角：副屏比它矮，这里挡得住
+        var screens = new[] { new HotCornerScreen(new RectD(0, 0, 2560, 1600), 1), new HotCornerScreen(new RectD(2560, 0, 1920, 1080), 1) };
+        Assert.Equal((-1, -1), HotCornerDetector.Find(2559, 0, screens, 10)); // 主屏右上角：右边接着副屏，指针会滑过去
+        Assert.Equal((1, 1), HotCornerDetector.Find(4479, 0, screens, 10)); // 副屏右上角
+        Assert.Equal((0, 3), HotCornerDetector.Find(2559, 1599, screens, 10)); // 主屏右下角：副屏比它矮，这里挡得住
+        Assert.Equal((-1, -1), HotCornerDetector.Find(2551, 5, screens, 10)); // 靠近接缝的那一侧也滑得过去
     }
 }

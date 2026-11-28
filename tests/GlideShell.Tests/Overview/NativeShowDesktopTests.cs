@@ -19,11 +19,15 @@ public class NativeShowDesktopTests
     private static GestureEvent Ev(GesturePhase phase, GestureDirection dir, long t)
         => new(GestureKind.Swipe, phase, 4, GestureAxis.Vertical, dir, 0, dir == GestureDirection.Down ? 20 : -20, 0, 0, t, t);
 
-    /// <summary>桌面显不显示由 toggle 自己翻：和真实情况一样，切换一次状态就变。</summary>
+    /// <summary>桌面显不显示由 toggle 自己翻：和真实情况一样，切换一次状态就变。记下发的是「显示」还是「拉回」。</summary>
     private static NativeShowDesktopGesture Create(bool shown, List<string> calls, FakeOverview overview)
     {
         bool state = shown;
-        return new NativeShowDesktopGesture(() => state, () => { calls.Add("Toggle"); state = !state; }, overview);
+        return new NativeShowDesktopGesture(() => state, wasShown =>
+        {
+            calls.Add(wasShown ? "Restore" : "Show");
+            state = !wasShown;
+        }, overview);
     }
 
     [Fact]
@@ -35,7 +39,7 @@ public class NativeShowDesktopTests
         g.Begin(Ev(GesturePhase.Began, GestureDirection.Down, 0));
         g.Update(Ev(GesturePhase.Changed, GestureDirection.Down, 20_000));
         g.End(Ev(GesturePhase.Ended, GestureDirection.Down, 40_000));
-        Assert.Equal(["Toggle"], calls); // 跟手期间和松手都不再动
+        Assert.Equal(["Show"], calls); // 跟手期间和松手都不再动
     }
 
     [Fact]
@@ -46,7 +50,7 @@ public class NativeShowDesktopTests
         g.Begin(Ev(GesturePhase.Began, GestureDirection.Up, 0));
         g.Update(Ev(GesturePhase.Changed, GestureDirection.Up, 20_000));
         g.End(Ev(GesturePhase.Ended, GestureDirection.Up, 40_000));
-        Assert.Equal(["Toggle"], calls);
+        Assert.Equal(["Restore"], calls); // 拉回：系统的显示桌面命令不会自己拉回，要发拉回命令（#8）
     }
 
     [Fact]
@@ -95,13 +99,16 @@ public class NativeShowDesktopTests
     }
 
     [Fact]
-    public void Toggling_without_a_gesture_uses_the_same_switch()
+    public void Hot_corner_toggle_shows_then_restores()
     {
+        // #8：触发角第一次显示桌面，再碰一次要把窗口拉回来（以前两次都发「显示桌面」，第二次什么也不做）
         var calls = new List<string>();
         var g = Create(shown: false, calls, new FakeOverview());
         g.Toggle();
-        Assert.Equal(["Toggle"], calls);
+        Assert.Equal(["Show"], calls);
         g.Toggle();
-        Assert.Equal(["Toggle", "Toggle"], calls);
+        Assert.Equal(["Show", "Restore"], calls);
+        g.Toggle();
+        Assert.Equal(["Show", "Restore", "Show"], calls);
     }
 }

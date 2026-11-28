@@ -182,6 +182,7 @@
       <h2 id="show-desktop">Show desktop</h2>
       <p><strong>Swipe down with four fingers</strong>: every window slides off the screen edges with your fingers, revealing the desktop. <strong>Swipe up with four fingers</strong>: the windows slide back into place in their original stacking order.</p>
       <p>When the desktop isn't being shown, a four-finger swipe up opens the window overview (same as on a Mac).</p>
+      <p>With "Use the system's show-desktop animation" on under Settings → Overview &amp; desktops, a four-finger swipe down is the same as clicking the Show desktop button at the far right of the taskbar and the windows tuck away the way Windows does it; while the desktop is showing, swipe up again (or hit the hot corner again) to bring the windows back.</p>
       <div class="callout tip">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v.01M11 12h1v5h1"/></svg>
         <p>Show desktop actually minimizes the windows, so you can also bring them back one by one from the taskbar. GlideShell has no permission to move apps running as administrator out of the way.</p>
@@ -216,6 +217,7 @@
 
       <h2 id="corners">Hot corners</h2>
       <p>Rest the pointer in a screen corner for a moment (about 0.1 s) to trigger the action you set: window overview, app windows or show desktop. All are off by default.</p>
+      <p>The corner's active area is 10 DIP across by default (15 physical pixels on a 150% display), so the pointer doesn't have to touch the very edge; change it with <code>hotCorners.areaDip</code> in the config file. After triggering, move the pointer out of that area before it can trigger again.</p>
       <p>Choose them with the buttons in the four corners of the screen diagram under Settings → Mouse &amp; hot corners. They don't trigger in full screen, while paused, or with an excluded app in front.</p>
 
       <h2 id="settings">Settings</h2>

@@ -19,7 +19,7 @@ public sealed unsafe class HotCornerWatcher : IDisposable
     private readonly Func<HotCornersConfig> _config;
     private readonly Action<HotCornerAction> _fire;
     private readonly HotCornerDetector _detector = new();
-    private RectD[] _screens = [];
+    private HotCornerScreen[] _screens = [];
     private long _screensReadMs;
     private bool _running;
     private bool _disposed;
@@ -52,7 +52,7 @@ public sealed unsafe class HotCornerWatcher : IDisposable
         long nowMs = Environment.TickCount64;
         if (nowMs - _screensReadMs > 2000)
         {
-            _screens = Monitors.Enumerate().Select(m => m.Bounds).ToArray();
+            _screens = Monitors.Enumerate().Select(m => new HotCornerScreen(m.Bounds, m.DpiScale)).ToArray();
             _screensReadMs = nowMs;
         }
         User32.POINT p;

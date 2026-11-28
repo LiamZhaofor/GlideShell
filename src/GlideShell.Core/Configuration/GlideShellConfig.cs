@@ -152,6 +152,9 @@ public sealed record HotCornersConfig
     /// <summary>指针在角上停多久才触发（毫秒），免得甩过角落时误触。</summary>
     public double DwellMs { get; set; } = 100;
 
+    /// <summary>角落的触发区多大（DIP，随显示器 DPI 缩放）：指针进入角落里这么大的一块区域就算停在角上。</summary>
+    public double AreaDip { get; set; } = 10;
+
     public bool Any => TopLeft != HotCornerAction.None || TopRight != HotCornerAction.None ||
                        BottomLeft != HotCornerAction.None || BottomRight != HotCornerAction.None;
 }
@@ -345,7 +348,11 @@ public sealed record GlideShellConfig
                 TravelMm = Clamp(Desktops.TravelMm, 10, 150, "Desktops.TravelMm"),
                 Spring = FixSpring(Desktops.Spring, "Desktops.Spring"),
             },
-            HotCorners = HotCorners with { DwellMs = Clamp(HotCorners.DwellMs, 0, 2000, "HotCorners.DwellMs") },
+            HotCorners = HotCorners with
+            {
+                DwellMs = Clamp(HotCorners.DwellMs, 0, 2000, "HotCorners.DwellMs"),
+                AreaDip = Clamp(HotCorners.AreaDip, 1, 40, "HotCorners.AreaDip"),
+            },
             ExcludedProcesses = ExcludedProcesses
                 .Select(p => p.Trim())
                 .Select(p => p.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? p[..^4] : p)

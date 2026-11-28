@@ -109,8 +109,9 @@ internal sealed partial class AppHost
         _presenter.Attach(_overview);
         _overview.DesktopShown = _presenter.DesktopShownNow;
         // 显示桌面用系统动画时（#6）：四指上下滑 / 触发角等于点任务栏的「显示桌面」按钮。
-        // 「桌面显示着没有」不能只看我们自己最小化的窗口（系统显示的不在我们手里），加上前台是不是桌面
-        _nativeDesktop = new NativeShowDesktopGesture(_presenter.DesktopShowingNow, () => ShellDesktop.Toggle(), _overview.DesktopGesture);
+        // 「桌面显示着没有」不能只看我们自己最小化的窗口（系统显示的不在我们手里），加上前台是不是桌面。
+        // 显示着时要发「拉回」命令：系统的显示桌面命令不会自己拉回（#8）
+        _nativeDesktop = new NativeShowDesktopGesture(_presenter.DesktopShowingNow, shown => ShellDesktop.Toggle(shown), _overview.DesktopGesture);
         _foreground.RawChanged += _presenter.OnForegroundChanged;
         _overviewBrowse = new OverviewBrowse(_presenter, () => _config.Switcher);
         _switcherPresenter = new SwitcherPresenter(_ui, _sharedThumbnails, () => _config.Overview.CardRadius);
