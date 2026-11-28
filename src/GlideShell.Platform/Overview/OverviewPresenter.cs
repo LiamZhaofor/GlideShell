@@ -648,8 +648,14 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     /// <summary>
     /// 桌面是不是正在显示（系统动画版显示桌面用，输入线程调用）：我们自己最小化的那些窗口都还最小化着、前台是桌面，
     /// 或者前台本来就是桌面——后者是用任务栏按钮 / Win+D 显示的，我们手里没有最小化过的窗口，靠前台判断。
+    /// 实测（Win11 26300）任务栏的「显示桌面」命令之后前台仍是刚被最小化的那个窗口，所以前台窗口最小化着也算（#8）。
     /// </summary>
-    public bool DesktopShowingNow() => DesktopShownNow() || IsDesktopForeground();
+    public bool DesktopShowingNow()
+    {
+        if (DesktopShownNow() || IsDesktopForeground()) return true;
+        nint fg = User32.GetForegroundWindow();
+        return fg != 0 && User32.IsIconic(fg);
+    }
 
     /// <summary>
     /// 显示桌面：在预热好的场景上把每个窗口的「平铺位」设成推出屏幕的位置（<see cref="OverviewScene.PushAside"/>），
