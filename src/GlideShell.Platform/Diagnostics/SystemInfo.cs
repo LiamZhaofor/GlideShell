@@ -27,7 +27,24 @@ public static unsafe partial class SystemInfo
         }
     }
 
-    /// <summary>本进程的令牌带不带 UIAccess（装在 Program Files、签名过的 UIAccess 版才有）。</summary>
+    /// <summary>多久没有键盘鼠标输入（毫秒；取不到为 0，即当作不空闲）。</summary>
+    public static long IdleMs()
+    {
+        var info = new LastInputInfo { Size = (uint)sizeof(LastInputInfo) };
+        if (!GetLastInputInfo(&info)) return 0;
+        return (uint)Environment.TickCount - info.Time; // 两个都是 32 位毫秒计数，无符号相减自动处理回绕
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LastInputInfo
+    {
+        public uint Size, Time;
+    }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetLastInputInfo(LastInputInfo* info);
+
     /// <summary>物理内存占用百分比（GlobalMemoryStatusEx 的 dwMemoryLoad；取不到为 -1）。</summary>
     public static int MemoryLoad()
     {
@@ -46,6 +63,7 @@ public static unsafe partial class SystemInfo
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static partial bool GlobalMemoryStatusEx(MemoryStatusEx* status);
 
+    /// <summary>本进程的令牌带不带 UIAccess（装在 Program Files、签名过的 UIAccess 版才有）。</summary>
     public static bool HasUIAccess()
     {
         nint token;

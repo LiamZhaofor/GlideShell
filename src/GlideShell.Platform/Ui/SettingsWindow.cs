@@ -112,6 +112,9 @@ public sealed unsafe partial class SettingsWindow : NativeWindow
         if (s_current is { Handle: not 0 } open) open.Relayout();
     }
 
+    /// <summary>设置窗口开着（自动升级不在用户改设置时打断）。UI 线程。</summary>
+    public static bool IsOpen => s_current is { Handle: not 0 };
+
     /// <summary>创建但不显示（<see cref="ShowOrActivate"/> 内部使用；也供离屏截图检查布局）。</summary>
     public static SettingsWindow CreateHidden(UiThread ui, SettingsModel model, SettingsEnvironment env)
     {

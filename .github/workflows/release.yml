@@ -1,7 +1,7 @@
-# 推 v* tag：核对版本号 → 测试 → NativeAOT 打包 → 建「草稿」Release 并附上发布包。
+# 推 v* tag：核对版本号 → 测试 → NativeAOT 打包 → 打安装程序 → 建「草稿」Release 并附上 Setup.exe 与 zip。
 # 草稿不会被升级检测看到（/releases/latest 不含草稿）；核对说明后在 GitHub 上点发布，用户才会收到通知。
 # 说明取 docs/release-notes/<版本>.md，没有就留一段占位文字，发布前补上。
-# 手动运行（workflow_dispatch）= 试跑：只测试和打包，发布包存为构建产物，不建 Release。
+# 手动运行（workflow_dispatch）= 试跑：只测试和打包，产物存为构建产物，不建 Release。
 name: Release
 
 on:
@@ -40,12 +40,24 @@ jobs:
         shell: pwsh
         run: pwsh build/package.ps1 -Aot
 
+      - name: 安装 Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" | ForEach-Object { if (-not (Test-Path $_)) { throw "Inno Setup 没有装到 $_" } }
+
+      - name: 打安装程序
+        shell: pwsh
+        run: pwsh build/installer.ps1
+
       - name: 保存发布包（试跑）
         if: github.ref_type != 'tag'
         uses: actions/upload-artifact@v4
         with:
           name: GlideShell-${{ steps.version.outputs.version }}-win-x64
-          path: artifacts/GlideShell-${{ steps.version.outputs.version }}-win-x64.zip
+          path: |
+            artifacts/GlideShell-${{ steps.version.outputs.version }}-win-x64-Setup.exe
+            artifacts/GlideShell-${{ steps.version.outputs.version }}-win-x64.zip
 
       - name: 建草稿 Release
         if: github.ref_type == 'tag'
@@ -53,11 +65,13 @@ jobs:
         run: |
           $version = "${{ steps.version.outputs.version }}"
           $zip = "artifacts/GlideShell-$version-win-x64.zip"
+          $setup = "artifacts/GlideShell-$version-win-x64-Setup.exe"
           $notes = "docs/release-notes/$version.md"
           if (-not (Test-Path $notes)) {
             $notes = Join-Path $env:RUNNER_TEMP "notes.md"
-            "（发布前在这里写更新说明。）`n`n## 安装`n`n下载 ``GlideShell-$version-win-x64.zip``，解压后双击 Install.cmd（无需管理员）。" |
+            "（发布前在这里写更新说明。）`n`n## 安装`n`n下载 ``GlideShell-$version-win-x64-Setup.exe``，双击安装即可（无需管理员）。" |
               Set-Content -Encoding utf8 $notes
           }
-          gh release create "${{ github.ref_name }}" $zip --draft --title "GlideShell $version" --notes-file $notes --verify-tag
+          gh release create "${{ github.ref_name }}" $setup $zip --draft --title "GlideShell $version" --notes-file $notes --verify-tag
+          (Get-FileHash $setup -Algorithm SHA256).Hash
           (Get-FileHash $zip -Algorithm SHA256).Hash

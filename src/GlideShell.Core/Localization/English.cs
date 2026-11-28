@@ -341,6 +341,11 @@ internal static class English
         ["自动检查更新"] = "Check for updates automatically",
         ["每天向 GitHub 查一次有没有新版本，有的话在托盘通知。只查版本号，不发送其他数据；关掉后完全不联网"] =
             "Asks GitHub once a day whether there's a new version and notifies you in the tray. Only the version number is fetched and nothing else is sent; when off, GlideShell never goes online",
+        ["自动安装更新"] = "Install updates automatically",
+        ["发现新版本后，等电脑空闲（键盘鼠标两分钟没动、没有全屏程序）时在后台下载、校验并安装，完成后自动重新启动，设置会保留。需要先开启「自动检查更新」；用 winget 或装在 Program Files 的不适用"] =
+            "When a new version is found, downloads, verifies and installs it in the background once your PC is idle (no keyboard or mouse input for two minutes and no full-screen app), then restarts automatically; your settings are kept. Requires \"Check for updates automatically\"; doesn't apply to installs from winget or Program Files",
+        ["正在自动升级到 {0}"] = "Upgrading to {0} automatically",
+        ["在后台下载、校验并安装，完成后会自动重新启动，设置会保留。"] = "Downloading, verifying and installing in the background. GlideShell will restart when it's done and your settings are kept.",
         ["升级中"] = "Upgrading",
         ["升级"] = "Upgrade",
         ["下载"] = "Download",

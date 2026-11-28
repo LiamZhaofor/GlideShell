@@ -34,13 +34,14 @@ Windows 原生的多指手势大多是「识别到手势 → 播放一段固定�
 
 ## 安装
 
-从 [Releases](https://github.com/LiamZhaofor/GlideShell/releases) 下载 `GlideShell-2.3.0-win-x64.zip`，解压后双击 **Install.cmd**。
+从 [Releases](https://github.com/LiamZhaofor/GlideShell/releases) 下载 `GlideShell-2.4.0-win-x64-Setup.exe`，双击安装就行（不用解压，不需要管理员权限）。
 
-- 程序装到 `%LOCALAPPDATA%\Programs\GlideShell`，并添加开始菜单与开机启动，不需要管理员权限。
-- 卸载：双击 **Uninstall.cmd**。它会先退出程序、确认系统手势已还原，再删除程序。配置与日志会保留；要连同它们一起删除，运行 `uninstall.ps1 -Purge`。
+- 程序装到 `%LOCALAPPDATA%\Programs\GlideShell`，安装时选好要不要添加开始菜单与开机启动。
+- 卸载：设置 → 应用 → 已安装的应用 → GlideShell → 卸载；也会先退出程序、确认系统手势已还原，再删除程序。
+- 也提供 `GlideShell-2.4.0-win-x64.zip`（解压后双击 **Install.cmd**）：装出来的结果完全一样，两条路可以互相覆盖、互相升级；脚本在 `build/install.ps1`、`build/uninstall.ps1`，不想用安装程序的可以用它。卸载时用 `uninstall.ps1 -Purge` 可以连配置与日志一起删除。
 - 程序没有正式签名，第一次运行时 Windows 可能提示「无法验证发布者」。
 
-升级：有新版本时托盘会提示，点「升级」就自动下载、核对 SHA-256、安装并重新启动，设置会保留（也可以 `GlideShell.exe --upgrade`）。手动重装也行：运行中的 GlideShell 会先正常退出，再被替换。
+升级：有新版本时托盘会提示，点「升级」就自动下载、核对 SHA-256、安装并重新启动，设置会保留（也可以 `GlideShell.exe --upgrade`）。设置 → 关于 里可以打开「自动安装更新」：发现新版本后等电脑空闲（键盘鼠标两分钟没动、没有全屏程序）时在后台装好并重新启动，不用再点。手动重装也行：运行中的 GlideShell 会先正常退出，再被替换。
 
 ## 使用
 

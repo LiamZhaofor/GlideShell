@@ -79,16 +79,17 @@
 
       <h2 id="install">Install and upgrade</h2>
       <ol>
-        <li>Open <a href="https://github.com/LiamZhaofor/GlideShell/releases/latest" rel="noopener">GitHub Releases</a> and download <code>GlideShell-&lt;version&gt;-win-x64.zip</code>.</li>
-        <li>Extract it anywhere and double-click <strong>Install.cmd</strong> inside.</li>
+        <li>Open <a href="https://github.com/LiamZhaofor/GlideShell/releases/latest" rel="noopener">GitHub Releases</a> and download <code>GlideShell-&lt;version&gt;-win-x64-Setup.exe</code>.</li>
+        <li>Double-click it and follow the wizard. Nothing to unzip; you can choose whether to add a Start menu entry and startup at sign-in.</li>
         <li>Once installed, GlideShell starts automatically and its icon appears in the tray (bottom right of the taskbar).</li>
       </ol>
-      <p>GlideShell is installed to <code>%LOCALAPPDATA%\Programs\GlideShell</code> with a Start menu entry and startup at sign-in. <strong>No administrator rights are needed</strong> at any point.</p>
+      <p>GlideShell is installed to <code>%LOCALAPPDATA%\Programs\GlideShell</code>. <strong>No administrator rights are needed</strong> at any point. You can also grab <code>GlideShell-&lt;version&gt;-win-x64.zip</code> from Releases and double-click <strong>Install.cmd</strong> inside: it installs exactly the same thing, and the two ways upgrade over each other.</p>
+      <p>To uninstall: Settings → Apps → Installed apps → GlideShell → Uninstall (with the zip, run Uninstall.cmd). Both exit the app first and confirm the system gestures have been restored before removing it; settings and logs are kept.</p>
       <div class="callout warn">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9.5 17h-19z"/><path d="M12 10v4M12 17.5v.01"/></svg>
         <p>The app isn't code-signed yet, so the first time it runs Windows may show "Windows protected your PC" or say it can't verify the publisher. Click <strong>More info → Run anyway</strong>. GlideShell is fully open source, so you can also build it yourself.</p>
       </div>
-      <p><strong>Upgrading</strong>: when a new version is out, GlideShell notifies you in the tray. Click the notification, "Upgrade to x.y.z…" in the tray menu, or "Upgrade" under Settings → About, and it downloads the new version from GitHub, checks the file is intact (SHA-256), installs it and restarts, keeping your settings. You can also download it manually and double-click Install.cmd to install over the old version.</p>
+      <p><strong>Upgrading</strong>: when a new version is out, GlideShell notifies you in the tray. Click the notification, "Upgrade to x.y.z…" in the tray menu, or "Upgrade" under Settings → About, and it downloads the new version from GitHub, checks the file is intact (SHA-256), installs it and restarts, keeping your settings. Settings → About also has <strong>"Install updates automatically"</strong>: when a new version is found, it installs itself in the background and restarts once your PC has been idle for two minutes with no full-screen app.</p>
       <p>The update check asks GitHub for the latest version number once a day and sends nothing else. If you don't want it, turn off "Check for updates automatically" under Settings → About, and GlideShell never goes online; you can still check manually there at any time.</p>
 
       <h2 id="first">First steps</h2>

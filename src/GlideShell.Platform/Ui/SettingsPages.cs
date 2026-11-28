@@ -324,6 +324,8 @@ public sealed partial class SettingsWindow
         b.Section(T("更新"));
         b.Card("checkUpdates", Icons.Sync, T("自动检查更新"), T("每天向 GitHub 查一次有没有新版本，有的话在托盘通知。只查版本号，不发送其他数据；关掉后完全不联网"),
             Toggle("checkUpdatesT", () => _model.CheckUpdates, v => _model = _model with { CheckUpdates = v }), 96);
+        b.Card("autoInstall", Icons.Download, T("自动安装更新"), T("发现新版本后，等电脑空闲（键盘鼠标两分钟没动、没有全屏程序）时在后台下载、校验并安装，完成后自动重新启动，设置会保留。需要先开启「自动检查更新」；用 winget 或装在 Program Files 的不适用"),
+            Toggle("autoInstallT", () => _model.AutoInstallUpdates, v => _model = _model with { AutoInstallUpdates = v }), 96);
         if (_env.UpdateStatus is { } updateStatus && _env.CheckUpdates is { } check)
         {
             var st = updateStatus();

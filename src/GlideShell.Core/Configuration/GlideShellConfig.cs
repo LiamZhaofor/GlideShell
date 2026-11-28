@@ -83,6 +83,17 @@ public sealed record UpdatesConfig
     /// 发现新版本时托盘通知一次。关掉后程序完全不联网（设置里手动点「检查」除外）。
     /// </summary>
     public bool Check { get; set; } = true;
+
+    /// <summary>
+    /// 发现新版本后自动安装（默认关）：等用户空闲（没有手势、全屏、键鼠操作）时，下载、校验 SHA-256、安装并重新启动，不弹确认。
+    /// 只对能一键升级的装法生效（winget、Program Files 下的 UIAccess 版仍只通知）；同一个版本失败了不会反复试。
+    /// 依赖 <see cref="Check"/>：自动检查关着时不会联网，也就不会自动安装。
+    /// </summary>
+    public bool AutoInstall { get; set; }
+
+    /// <summary>自动安装实际是否生效（要自动检查也开着）。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool AutoInstallActive => Check && AutoInstall;
 }
 
 public sealed record SwitcherConfig

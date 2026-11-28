@@ -86,6 +86,9 @@ public sealed record SettingsModel
 
     public bool CheckUpdates { get; init; }
 
+    /// <summary>发现新版本后在空闲时自动安装（默认关）。</summary>
+    public bool AutoInstallUpdates { get; init; }
+
     public bool ThreeFingerTapMiddleClick { get; init; }
     public HotCornerAction[] HotCorners { get; init; } = new HotCornerAction[4]; // 左上、右上、左下、右下
     public double CardRadius { get; init; }
@@ -190,6 +193,7 @@ public sealed record SettingsModel
             NativeShowDesktop = c.Desktops.NativeShowDesktop,
             TakeOverAltTab = c.Switcher.TakeOverAltTab,
             CheckUpdates = c.Updates.Check,
+            AutoInstallUpdates = c.Updates.AutoInstall,
             ThreeFingerTapMiddleClick = c.ThreeFingerTapMiddleClick,
             HotCorners = [c.HotCorners.TopLeft, c.HotCorners.TopRight, c.HotCorners.BottomLeft, c.HotCorners.BottomRight],
             CardRadius = c.Overview.CardRadius,
@@ -279,7 +283,7 @@ public sealed record SettingsModel
             HotCorners = c.HotCorners with { TopLeft = HotCorners[0], TopRight = HotCorners[1], BottomLeft = HotCorners[2], BottomRight = HotCorners[3] },
             Drag = c.Drag with { PixelsPerMm = DragPixelsPerMm, Acceleration = DragAcceleration },
             ExcludedProcesses = [.. ExcludedProcesses],
-            Updates = c.Updates with { Check = CheckUpdates },
+            Updates = c.Updates with { Check = CheckUpdates, AutoInstall = AutoInstallUpdates },
             Language = Language,
         };
         return updated.Sanitize();

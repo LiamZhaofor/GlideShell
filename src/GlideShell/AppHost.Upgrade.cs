@@ -1,3 +1,4 @@
+using GlideShell.Core.Gestures;
 using GlideShell.Core.Updates;
 using GlideShell.Platform.Diagnostics;
 using GlideShell.Platform.Shell;
@@ -112,5 +113,38 @@ internal sealed partial class AppHost
             _upgradeAfterCheck = true;
             CheckUpdates(manual: true);
         }
+    }
+
+    // ---------- 自动安装更新（可选的静默升级） ----------
+
+    /// <summary>这个版本已经自动试过（失败了不反复试；重启后才会再试一次）。UI 线程。</summary>
+    private Version? _autoUpgradeTried;
+
+    /// <summary>
+    /// 设置里开了「自动安装更新」、发布了能验证的包、厂商允许就地升级时，趁用户空闲静默升级。
+    /// 空闲 = 没有手势 / 总览 / 切换条 / 设置窗口，不是全屏程序，键盘鼠标两分钟没动。
+    /// 返回 true 表示已经开始升级（调用方不必再弹通知）。
+    /// </summary>
+    private bool TryAutoUpgrade()
+    {
+        if (_updates.Status is not { State: UpdateState.Available, Latest: { } latest }) return false;
+        bool interacting = _router.ActiveAction != GestureAction.None
+                           || _overview.IsVisible || _switcher.IsVisible || _desktopSwitch.IsVisible
+                           || SettingsWindow.IsOpen || Upgrader.Status.Busy;
+        var decision = AutoUpgradePolicy.Decide(new AutoUpgradeState(
+            Enabled: _config.Updates.AutoInstallActive,
+            CanUpgradeInPlace: UpgradesInPlace,
+            PackageVerifiable: latest.Package is not null,
+            AlreadyAttempted: _autoUpgradeTried == latest.Version,
+            IdleMs: SystemInfo.IdleMs(),
+            Interacting: interacting,
+            Fullscreen: _foreground?.IsFullscreenNow() == true));
+        if (decision != AutoUpgradeDecision.Now) return false;
+        _autoUpgradeTried = latest.Version;
+        string v = latest.Version.ToString(3);
+        Log.Info($"自动升级：用户空闲，开始静默升级到 {v}（{_installKind}）");
+        _tray?.ShowBalloon(F("正在自动升级到 {0}", v), T("在后台下载、校验并安装，完成后会自动重新启动，设置会保留。"));
+        StartUpgrade(confirm: false);
+        return true;
     }
 }

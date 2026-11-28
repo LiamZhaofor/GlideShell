@@ -37,14 +37,16 @@ Most native Windows multi-finger gestures work as "recognize a gesture → play 
 
 ## Install
 
-Download `GlideShell-2.3.0-win-x64.zip` from [Releases](https://github.com/LiamZhaofor/GlideShell/releases), extract it, and double-click **Install.cmd**.
+Download `GlideShell-2.4.0-win-x64-Setup.exe` from [Releases](https://github.com/LiamZhaofor/GlideShell/releases) and double-click it. No unzipping, no administrator rights.
 
-- The app is installed to `%LOCALAPPDATA%\Programs\GlideShell`, with a Start menu entry and startup at sign-in. No administrator rights are needed.
-- To uninstall, double-click **Uninstall.cmd**. It exits the app first, confirms the system gestures have been restored, and then removes the app. Settings and logs are kept; to delete them too, run `uninstall.ps1 -Purge`.
+- The app is installed to `%LOCALAPPDATA%\Programs\GlideShell`; the installer lets you choose whether to add a Start menu entry and startup at sign-in.
+- To uninstall, go to Settings → Apps → Installed apps → GlideShell → Uninstall. It also exits the app first and confirms the system gestures have been restored before removing it.
+- A `GlideShell-2.4.0-win-x64.zip` (extract it and double-click **Install.cmd**) is also available. It installs exactly the same thing, and the two paths upgrade over each other; the scripts live in `build/install.ps1` and `build/uninstall.ps1` if you'd rather not use an installer. `uninstall.ps1 -Purge` removes settings and logs as well.
 - The app is not code-signed, so Windows may warn that it "can't verify the publisher" the first time it runs.
 
 Upgrading:
 - When a new version is out, the tray shows a notification. Click "Upgrade" and GlideShell downloads it, verifies the SHA-256, installs it, and restarts, keeping your settings. `GlideShell.exe --upgrade` does the same.
+- Settings → About has "Install updates automatically": when a new version is found, it installs itself in the background and restarts once your PC is idle (no keyboard or mouse input for two minutes and no full-screen app).
 - Reinstalling by hand also works: a running GlideShell exits cleanly before it is replaced.
 
 ## Usage

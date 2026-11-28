@@ -817,6 +817,7 @@ internal sealed partial class AppHost
             _lastUpdateCheckMs = now;
             CheckUpdates(manual: false);
         }
+        else TryAutoUpgrade(); // 查到了新版本、当时用户在忙：每次醒来再看一眼
         _ui.PostDelayed(UpdateTickMs, UpdateTick);
     }
 
@@ -842,6 +843,7 @@ internal sealed partial class AppHost
                     StartUpgrade(confirm: false);
                     break;
                 }
+                if (!manual && TryAutoUpgrade()) break; // 开了自动安装、正好空闲：直接装，不必再通知
                 if (_updates.MarkNotified(latest.Version) && !manual)
                     _tray?.ShowBalloon(F("GlideShell {0} 可以更新了", version),
                         CanOneClickUpgrade ? T("点这里升级（自动下载、校验并安装）。托盘菜单里也有「升级」。") : T("点这里打开下载页面。托盘菜单里也有「下载新版本」。"),
