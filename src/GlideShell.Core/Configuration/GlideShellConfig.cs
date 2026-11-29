@@ -74,6 +74,15 @@ public sealed record OverviewConfig
     public double CardRadius { get; set; } = DefaultCardRadius;
 
     public const double DefaultCardRadius = 16;
+
+    /// <summary>悬停窗口上的关闭按钮放在哪（#4）：左上（macOS 的样子，默认）、右上（和 Windows 的「×」同一边），或不显示。</summary>
+    public Overview.CloseButtonPlacement CloseButton { get; set; } = Overview.CloseButtonPlacement.Left;
+
+    /// <summary>总览里用鼠标中键点窗口卡片做什么（#4）：默认关闭这个窗口（和浏览器里中键关标签页一样）。</summary>
+    public Overview.WindowClickAction MiddleClick { get; set; } = Overview.WindowClickAction.Close;
+
+    /// <summary>总览里用鼠标右键点窗口卡片做什么（#4）：默认什么也不做。</summary>
+    public Overview.WindowClickAction RightClick { get; set; } = Overview.WindowClickAction.None;
 }
 
 public sealed record UpdatesConfig
@@ -195,6 +204,53 @@ public sealed record MouseGesturesConfig
     /// 灵敏度倍数。1 = Mac Mouse Fix 的手感：横向拖过一个屏宽切过一个桌面（桌面跟着指针走），竖向拖过半个屏高完全展开总览。
     /// </summary>
     public double Sensitivity { get; set; } = 1;
+
+    /// <summary>
+    /// 单击中键做什么（#5，默认什么都不做，中键保持原来的功能）：只点一下、没拖开时触发。
+    /// 按住中键拖动仍然是上面的手势（选了「中键」作手势键时），拖开了就不算单击。
+    /// </summary>
+    public MouseTapAction MiddleClick { get; set; } = MouseTapAction.None;
+}
+
+/// <summary>鼠标中键单击能做的事（#5）。</summary>
+public enum MouseTapAction
+{
+    /// <summary>不接管，中键照常是原来的功能（例如中键粘贴、新标签页打开链接）。</summary>
+    None,
+
+    /// <summary>显示桌面 / 拉回窗口（和触发角「显示桌面」一样）。</summary>
+    ShowDesktop,
+}
+
+/// <summary>捏拢 / 散开手势能做的事（#3）。</summary>
+public enum PinchAction
+{
+    None,
+
+    /// <summary>启动台：弹出搜索窗（和 Alt+Space 一样，按名字打开程序）。</summary>
+    Launchpad,
+
+    /// <summary>显示桌面 / 拉回窗口。</summary>
+    ShowDesktop,
+
+    /// <summary>窗口总览。</summary>
+    Overview,
+}
+
+/// <summary>
+/// 捏拢 / 散开手势（#3，macOS 的捏拢 = 启动台、散开 = 显示桌面）。<b>实验性，默认关闭，设置界面里没有</b>：
+/// 真机上拇指常常不算触点，捏拢和三指上下滑分不干净（2026-11-29 用户实测后决定暂时不提供）。
+/// 关着时识别器完全不检查捏拢（见 <see cref="GlideShellConfig.EffectiveRecognition"/>），三指 / 四指滑动和以前一样。
+/// </summary>
+public sealed record PinchConfig
+{
+    public bool Enabled { get; set; }
+
+    /// <summary>捏拢（手指向中间收）做什么。</summary>
+    public PinchAction In { get; set; } = PinchAction.Launchpad;
+
+    /// <summary>散开（手指向外张开）做什么。</summary>
+    public PinchAction Out { get; set; } = PinchAction.ShowDesktop;
 }
 
 // 配置记录的属性用 set 而不是 init：System.Text.Json 源生成对 init 属性用对象初始化器一次性赋值，
@@ -235,6 +291,9 @@ public sealed record GlideShellConfig
     /// <summary>鼠标按键手势。</summary>
     public MouseGesturesConfig Mouse { get; set; } = new();
 
+    /// <summary>四指以上的捏拢 / 散开（#3）。</summary>
+    public PinchConfig Pinch { get; set; } = new();
+
     /// <summary>前台是这些进程时不接管手势（进程名，不含 .exe，不区分大小写）。</summary>
     public List<string> ExcludedProcesses { get; set; } = [];
 
@@ -254,6 +313,10 @@ public sealed record GlideShellConfig
     public GestureMap EffectiveMap => Bindings is { Count: > 0 } b
         ? new GestureMap(b)
         : ThreeFingerDrag ? GestureMap.WithThreeFingerDrag : GestureMap.Default;
+
+    /// <summary>识别器实际用的参数：捏拢 / 散开关着时不检查（<c>PinchMm = 0</c>），免得把三指滑动当成捏拢吞掉。</summary>
+    [JsonIgnore]
+    public GestureSettings EffectiveRecognition => Pinch.Enabled ? Recognition : Recognition with { PinchMm = 0 };
 
     /// <summary>把越界数值夹回合法范围，返回修正后的配置与问题列表（映射冲突时回退到默认映射）。</summary>
     public (GlideShellConfig Config, IReadOnlyList<string> Problems) Sanitize()

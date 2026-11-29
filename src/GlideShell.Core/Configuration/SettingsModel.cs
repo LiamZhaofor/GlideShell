@@ -95,6 +95,42 @@ public sealed record SettingsModel
     public MouseDragButton MouseButton { get; init; }
     public double MouseSensitivity { get; init; }
 
+    /// <summary>中键单击桌面做什么（#5）。</summary>
+    public MouseTapAction MouseMiddleClick { get; init; }
+
+    /// <summary>总览里关闭按钮的位置（#4）。</summary>
+    public Overview.CloseButtonPlacement CloseButton { get; init; }
+
+    /// <summary>总览里中键 / 右键点窗口卡片（#4）。</summary>
+    public Overview.WindowClickAction OverviewMiddleClick { get; init; }
+    public Overview.WindowClickAction OverviewRightClick { get; init; }
+
+    public static IReadOnlyList<MouseTapAction> MouseTapChoices { get; } = [MouseTapAction.None, MouseTapAction.ShowDesktop];
+
+    public static string MouseTapLabel(MouseTapAction a) => a switch
+    {
+        MouseTapAction.ShowDesktop => T("显示桌面"),
+        _ => T("不接管（中键原来的功能）"),
+    };
+
+    public static IReadOnlyList<Overview.CloseButtonPlacement> CloseButtonChoices { get; } =
+        [Overview.CloseButtonPlacement.Left, Overview.CloseButtonPlacement.Right, Overview.CloseButtonPlacement.Hidden];
+
+    public static string CloseButtonLabel(Overview.CloseButtonPlacement p) => p switch
+    {
+        Overview.CloseButtonPlacement.Right => T("右上角"),
+        Overview.CloseButtonPlacement.Hidden => T("不显示"),
+        _ => T("左上角"),
+    };
+
+    public static IReadOnlyList<Overview.WindowClickAction> WindowClickChoices { get; } = [Overview.WindowClickAction.None, Overview.WindowClickAction.Close];
+
+    public static string WindowClickLabel(Overview.WindowClickAction a) => a switch
+    {
+        Overview.WindowClickAction.Close => T("关闭窗口"),
+        _ => T("不做什么"),
+    };
+
     /// <summary>界面语言选项：<see cref="Localization.L.Auto"/>（跟随系统）、"zh-CN"、"en"。</summary>
     public string Language { get; init; } = Localization.L.Auto;
 
@@ -199,6 +235,10 @@ public sealed record SettingsModel
             CardRadius = c.Overview.CardRadius,
             MouseButton = c.Mouse.Button,
             MouseSensitivity = c.Mouse.Sensitivity,
+            MouseMiddleClick = c.Mouse.MiddleClick,
+            CloseButton = c.Overview.CloseButton,
+            OverviewMiddleClick = c.Overview.MiddleClick,
+            OverviewRightClick = c.Overview.RightClick,
             Language = c.Language,
         };
     }
@@ -275,8 +315,9 @@ public sealed record SettingsModel
             {
                 TravelMm = OverviewTravelMm, BackdropDim = BackdropDim, SharedThumbnails = SharedThumbnails, GroupByApp = GroupByApp, AppWindows = AppWindows,
                 CardRadius = CardRadius, TrayApps = TrayApps, Search = Search, SearchHotkey = SearchHotkey, HiddenTrayApps = [.. HiddenTrayApps], SearchExtraApps = [.. SearchExtraApps],
+                CloseButton = CloseButton, MiddleClick = OverviewMiddleClick, RightClick = OverviewRightClick,
             },
-            Mouse = c.Mouse with { Button = MouseButton, Sensitivity = MouseSensitivity },
+            Mouse = c.Mouse with { Button = MouseButton, Sensitivity = MouseSensitivity, MiddleClick = MouseMiddleClick },
             Switcher = c.Switcher with { MmPerWindow = MmPerWindow, TakeOverAltTab = TakeOverAltTab },
             // 界面用「系统默认」表达不接管切桌面，旧的 Enabled 开关统一置为 true，免得两处说法不一致
             Desktops = c.Desktops with { TravelMm = DesktopTravelMm, Enabled = true, TakeOverHotkeys = TakeOverDesktopHotkeys, NativeShowDesktop = NativeShowDesktop },

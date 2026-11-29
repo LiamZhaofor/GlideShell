@@ -2,19 +2,42 @@ using GlideShell.Core.Geometry;
 
 namespace GlideShell.Core.Overview;
 
+/// <summary>总览里关闭按钮的位置（#4）。</summary>
+public enum CloseButtonPlacement
+{
+    /// <summary>左上角（macOS 调度中心的样子，默认）。</summary>
+    Left,
+
+    /// <summary>右上角（和 Windows 窗口的「×」同一边）。</summary>
+    Right,
+
+    /// <summary>不显示（用中键 / 右键点窗口关闭，或者根本不在总览里关）。</summary>
+    Hidden,
+}
+
+/// <summary>总览里鼠标中键 / 右键点窗口卡片做什么（#4）。</summary>
+public enum WindowClickAction
+{
+    /// <summary>什么也不做（右键时照常：后台程序栏上弹托盘菜单）。</summary>
+    None,
+
+    /// <summary>关闭这个窗口（和点关闭按钮一样）。</summary>
+    Close,
+}
+
 /// <summary>
-/// 总览里悬停窗口左上角的关闭按钮（macOS 调度中心的样子）：深色圆底 + 白色「×」，圆心在平铺位左上角往里一点。
+/// 总览里悬停窗口角上的关闭按钮（macOS 调度中心的样子）：深色圆底 + 白色「×」，圆心在平铺位角上往里一点。
 /// </summary>
 public static class CloseButton
 {
     /// <summary>按钮直径（DIP）。</summary>
     public const double DiameterDip = 26;
 
-    /// <summary>平铺位 <paramref name="tile"/> 上关闭按钮的外接正方形（物理像素）。</summary>
-    public static RectD Rect(RectD tile, double dpiScale)
+    /// <summary>平铺位 <paramref name="tile"/> 上关闭按钮的外接正方形（物理像素），按 <paramref name="placement"/> 放在左上或右上角。</summary>
+    public static RectD Rect(RectD tile, double dpiScale, CloseButtonPlacement placement = CloseButtonPlacement.Left)
     {
         double d = DiameterDip * dpiScale;
-        double cx = tile.Left + d * 0.3, cy = tile.Top + d * 0.3;
+        double cx = placement == CloseButtonPlacement.Right ? tile.Right - d * 0.3 : tile.Left + d * 0.3, cy = tile.Top + d * 0.3;
         return new RectD(cx - d / 2, cy - d / 2, d, d);
     }
 

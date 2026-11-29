@@ -22,7 +22,10 @@ public static class ScenarioExpectations
     {
         var swipes = events.Where(e => e.Kind == GestureKind.Swipe && e.Phase == GesturePhase.Ended).ToList();
         var taps = events.Where(e => e.Kind == GestureKind.Tap).ToList();
-        if (events.Any(e => e.Phase == GesturePhase.Cancelled)) return "出现了 Cancelled（正常录制里不应该有）";
+        var pinches = events.Where(e => e.Kind == GestureKind.Pinch).ToList();
+        // 捏拢途中如果已经先开始了四指滑动，认出捏拢时会取消那次滑动（Cancelled 是预期的）
+        if (scenario != "pinch" && events.Any(e => e.Phase == GesturePhase.Cancelled)) return "出现了 Cancelled（正常录制里不应该有）";
+        if (scenario != "pinch" && pinches.Count > 0) return $"出现了 {pinches.Count} 次捏拢 / 散开（这个场景里不应该有）";
 
         string? Expect(bool ok, string message) => ok ? null : $"{message}；实际 滑动 {Describe(swipes)}，轻点 {taps.Count} 次";
         bool All(int fingers, params GestureDirection[] dirs) => swipes.All(s => s.Fingers >= fingers && dirs.Contains(s.Direction));
@@ -53,6 +56,9 @@ public static class ScenarioExpectations
             "daily-small" => Expect(swipes.Count >= 6 && swipes.All(s => s.Fingers == 3), "慢慢滑一小段也应识别出 ≥6 次三指滑动"),
             "daily-four" => Expect(swipes.Count >= 4 && swipes.All(s => s.Fingers == 4), "应有 ≥4 次四指滑动，而且一次都不能认成三指"),
             "rest-no-tap" => Expect(taps.Count == 0, "三指搭着不动不应算轻点"),
+            // #3：录了 3 次捏拢、3 次散开；至少认出 3 次捏拢、2 次散开（有一次散开录得太轻）
+            "pinch" => pinches.Count(p => p.Direction == GestureDirection.In) >= 3 && pinches.Count(p => p.Direction == GestureDirection.Out) >= 2 ? null
+                : $"应有 ≥3 次捏拢、≥2 次散开；实际 捏拢 {pinches.Count(p => p.Direction == GestureDirection.In)} 次、散开 {pinches.Count(p => p.Direction == GestureDirection.Out)} 次",
             _ => null,
         };
     }

@@ -128,6 +128,7 @@ public sealed partial class SettingsWindow
             Toggle("dragT", () => _model.ThreeFingerDrag, v => _model = _model.WithThreeFingerDrag(v)), 96);
         b.Card("tap", Icons.Mouse, T("三指轻点 = 鼠标中键"), T("三指轻轻点一下等于按鼠标中键（在新标签页打开链接、关闭标签页）。开着时 Windows 自己的三指轻点暂停，不会点两次"),
             Toggle("tapT", () => _model.ThreeFingerTapMiddleClick, v => _model = _model with { ThreeFingerTapMiddleClick = v }), 96);
+        // 捏拢 / 散开（#3）暂时不在界面里提供：真机上和三指上下滑分不干净，见 PinchConfig
 
         b.Section(T("灵敏度"));
         var presets = SensitivityPreset.All;
@@ -193,6 +194,30 @@ public sealed partial class SettingsWindow
             () => _model.BackdropDim, v => _model = _model with { BackdropDim = v }, icon: Icons.Color);
         SliderCard(b, "corner", T("窗口圆角"), T("窗口在总览、切换条里变成卡片时的圆角，大小卡片一样圆。0 = 直角"), 0, 32, 1, v => v == 0 ? T("直角") : $"{v:0}",
             () => _model.CardRadius, v => _model = _model with { CardRadius = v }, icon: Icons.Desktop);
+        var closeChoices = SettingsModel.CloseButtonChoices;
+        b.Card("closeButton", Icons.Unavailable, T("关闭按钮"), T("指针停在窗口上时显示的「×」放在哪个角"),
+            new Item(ItemKind.Dropdown, "closeButtonD")
+            {
+                Options = closeChoices.Select(SettingsModel.CloseButtonLabel).ToList(),
+                Index = () => IndexOf(closeChoices, _model.CloseButton),
+                SetIndex = k => _model = _model with { CloseButton = closeChoices[k] },
+            }, 240);
+        var clickChoices = SettingsModel.WindowClickChoices;
+        var clickLabels = clickChoices.Select(SettingsModel.WindowClickLabel).ToList();
+        b.Card("ovMiddle", Icons.Mouse, T("中键点窗口"), T("在总览里用鼠标中键点窗口（和浏览器里中键关标签页一样）"),
+            new Item(ItemKind.Dropdown, "ovMiddleD")
+            {
+                Options = clickLabels,
+                Index = () => IndexOf(clickChoices, _model.OverviewMiddleClick),
+                SetIndex = k => _model = _model with { OverviewMiddleClick = clickChoices[k] },
+            }, 240);
+        b.Card("ovRight", Icons.Mouse, T("右键点窗口"), T("在总览里用鼠标右键点窗口（后台程序栏上的右键照常弹托盘菜单）"),
+            new Item(ItemKind.Dropdown, "ovRightD")
+            {
+                Options = clickLabels,
+                Index = () => IndexOf(clickChoices, _model.OverviewRightClick),
+                SetIndex = k => _model = _model with { OverviewRightClick = clickChoices[k] },
+            }, 240);
 
         b.Section(T("键盘"));
         b.Card("altTab", Icons.Keyboard, T("Alt+Tab 用切换条"), T("按住 Alt、每按一次 Tab 选下一个窗口，松开 Alt 切过去；快速按一下直接回到上一个窗口"),
@@ -227,6 +252,16 @@ public sealed partial class SettingsWindow
             }, 240);
         SliderCard(b, "mouseSens", T("灵敏度"), T("1.0× 时拖过一个屏幕宽切过一个桌面"), 0.5, 2, 0.1, v => $"{v:0.0}×",
             () => _model.MouseSensitivity, v => _model = _model with { MouseSensitivity = v }, _model.MouseButton != MouseDragButton.None, Icons.Speed);
+
+        b.Section(T("单击"));
+        var tapChoices = SettingsModel.MouseTapChoices;
+        b.Card("mouseMiddle", Icons.Desktop, T("中键点桌面"), T("在桌面（壁纸）上点一下中键做什么（像 Mac 的「点按墙纸显示桌面」）。点在别的程序上，中键照常"),
+            new Item(ItemKind.Dropdown, "mouseMiddleD")
+            {
+                Options = tapChoices.Select(SettingsModel.MouseTapLabel).ToList(),
+                Index = () => IndexOf(tapChoices, _model.MouseMiddleClick),
+                SetIndex = k => _model = _model with { MouseMiddleClick = tapChoices[k] },
+            }, 240);
 
         b.Section(T("触发角"));
         b.Paragraph(T("指针移到屏幕的某个角上停一下就触发。点下面屏幕四个角上的按钮来设置。暂停、全屏或排除的程序在前台时不触发。"));

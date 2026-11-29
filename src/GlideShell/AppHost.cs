@@ -125,7 +125,7 @@ internal sealed partial class AppHost
         _router = new GestureRouter(() => _activeMap, Target, Suppressed);
         // 鼠标按键手势：按住拖动左右 = 切桌面、上下 = 总览（下拉在收起态是应用窗口视图），与触摸板共用控制器
         _mouseRouter = new GestureRouter(() => MouseMap, Target, Suppressed);
-        _recognizer = new GestureRecognizer(_config.Recognition, OnGesture);
+        _recognizer = new GestureRecognizer(_config.EffectiveRecognition, OnGesture, diag: msg => Log.Info($"捏拢 / 散开：{msg}"));
 
         string? inputProblem = _simulate is null ? StartInput() : null;
         if (_simulate is null)
@@ -196,7 +196,8 @@ internal sealed partial class AppHost
         WatchConfig();
         _presenter.WarmUp();
         if (_simulate is not null) StartSimulation(_simulate);
-        if (inputProblem is not null) _tray.ShowBalloon(T("GlideShell 收不到触摸板输入"), inputProblem, warning: true);
+        // 没有触摸板但开着鼠标按键手势（只用鼠标的台式机）：照样能用，不弹警告，只记日志（#11）
+        if (inputProblem is not null && StartupNotice.WarnNoTouchpad(_input?.Devices.Count ?? 0, _config.Mouse.Button)) _tray.ShowBalloon(T("GlideShell 收不到触摸板输入"), inputProblem, warning: true);
         else if (_simulate is null && NoticeLastCrash()) { } // 上次异常退出：这条提示比欢迎重要
         else if (_firstRun && _simulate is null) _tray.ShowBalloon(T("GlideShell 已在后台运行"), Welcome(_activeMap));
 
@@ -246,7 +247,70 @@ internal sealed partial class AppHost
             if (e.Fingers == 3 && _config.ThreeFingerTapMiddleClick && !_paused && _simulate is null) SendMiddleClick();
             return;
         }
+        if (e.Kind == GestureKind.Pinch)
+        {
+            OnPinch(e);
+            return;
+        }
         _router.OnGesture(e);
+    }
+
+    /// <summary>
+    /// 捏拢 / 散开（#3，输入线程）：一次手势只来一次。和触发角一样交给 UI 线程，暂停、全屏、排除的程序在前台时不响应。
+    /// 关掉了就什么也不做（识别器照样识别，只是不接管；四指以上的捏拢系统本来也没有用处）。
+    /// </summary>
+    private void OnPinch(GestureEvent e)
+    {
+        var cfg = _config.Pinch;
+        if (!cfg.Enabled || _simulate is not null) return;
+        var action = e.Direction == GestureDirection.In ? cfg.In : cfg.Out;
+        if (action == PinchAction.None) return;
+        // 一下捏拢 / 散开里手指常常张合不止一次（抬指时又张开一点）：冷却 0.6 秒，免得刚显示桌面又被第二下拉回
+        long now = e.HostTimeUs;
+        if (now - Interlocked.Read(ref _lastPinchUs) < PinchCooldownUs)
+        {
+            Log.Info($"{e.Fingers} 指{(e.Direction == GestureDirection.In ? "捏拢" : "散开")}：距上一次不到 0.6 秒，忽略");
+            return;
+        }
+        Interlocked.Exchange(ref _lastPinchUs, now);
+        _ui.Post(() =>
+        {
+            string what = $"{e.Fingers} 指{(e.Direction == GestureDirection.In ? "捏拢" : "散开")}";
+            if (Suppressed() || _switcher.IsVisible || _desktopSwitch.IsVisible || _drag.IsDragging)
+            {
+                Log.Info($"{what}：{action} 没执行（暂停 / 全屏 / 排除的程序在前台，或切换条、切桌面、拖移正在进行）");
+                return;
+            }
+            Log.Info($"{what}：{action}");
+            RunPinch(action);
+        });
+    }
+
+    private const long PinchCooldownUs = 600_000;
+    private long _lastPinchUs = long.MinValue / 2; // 输入线程写、读
+
+    private void RunPinch(PinchAction action)
+    {
+        long now = HostClock.NowUs();
+        switch (action)
+        {
+            case PinchAction.Launchpad:
+                _presenter.ToggleSearch();
+                break;
+            case PinchAction.ShowDesktop:
+                ToggleShowDesktop(now);
+                break;
+            case PinchAction.Overview:
+                _overview.Toggle(now);
+                break;
+        }
+    }
+
+    /// <summary>显示桌面 / 拉回（触发角、捏拢 / 散开、中键单击共用；UI 线程）。</summary>
+    private void ToggleShowDesktop(long now)
+    {
+        if (_config.Desktops.NativeShowDesktop) _nativeDesktop.Toggle();
+        else _overview.ToggleDesktop(now);
     }
 
     /// <summary>三指轻点 → 中键（输入线程）。每次都计数；发送失败写日志，诊断页能看到「识别了几次、失败几次」。</summary>
@@ -320,7 +384,11 @@ internal sealed partial class AppHost
         try
         {
             _input.Start();
-            if (_input.Devices.Count == 0) return T("没有找到精确式触摸板（PTP）。接入后会自动识别。");
+            if (_input.Devices.Count == 0)
+            {
+                Log.Info(_config.Mouse.Button == MouseDragButton.None ? "没有找到触摸板，鼠标按键手势也关着" : "没有找到触摸板：只用鼠标按键手势");
+                return T("没有找到精确式触摸板（PTP）。接入后会自动识别。");
+            }
             foreach (var d in _input.Devices)
                 Log.Info($"触摸板 VID={d.VendorId:X4} PID={d.ProductId:X4}：{d.Geometry.X.SizeMm:F1}×{d.Geometry.Y.SizeMm:F1}mm，{d.Geometry.ContactSlots} 槽");
             return null;
@@ -502,18 +570,32 @@ internal sealed partial class AppHost
     /// <summary>
     /// 鼠标按键手势只在选了按键时才装低级鼠标钩子（UI 线程）：钩子装着，Windows 每个鼠标事件（包括移动）都要切到钩子线程，
     /// 高回报率的鼠标连续移动时能占到一个核心的百分之几；选「不用」就把钩子摘掉，开销为零。模拟模式不装。
+    /// 中键单击配置了动作（#5）时也要装（只拦点在桌面上的中键）。
     /// </summary>
     private void UpdateMouseGestures()
     {
-        bool want = _simulate is null && _config.Mouse.Button != MouseDragButton.None;
+        bool want = _simulate is null && (_config.Mouse.Button != MouseDragButton.None || _config.Mouse.MiddleClick != MouseTapAction.None);
         if (want && _mouseGestures is null)
             _mouseGestures = new MouseButtonGestures(() => _config.Mouse, () => (_config.Desktops.TravelMm, _config.Overview.TravelMm), Suppressed,
-                _mouseRouter.OnGesture);
+                _mouseRouter.OnGesture, OnMouseTap);
         else if (!want && _mouseGestures is not null)
         {
             _mouseGestures.Dispose();
             _mouseGestures = null;
         }
+    }
+
+    /// <summary>鼠标单击动作（#5，钩子线程上调用，必须马上返回）：交给 UI 线程执行。</summary>
+    private void OnMouseTap(MouseDragButton button)
+    {
+        var action = button == MouseDragButton.Middle ? _config.Mouse.MiddleClick : MouseTapAction.None;
+        if (action == MouseTapAction.None) return;
+        _ui.Post(() =>
+        {
+            if (_overview.IsVisible || _switcher.IsVisible || _desktopSwitch.IsVisible) return;
+            Log.Info($"鼠标：单击{(button == MouseDragButton.Middle ? "中键" : button.ToString())}（桌面上）→ {action}");
+            if (action == MouseTapAction.ShowDesktop) ToggleShowDesktop(HostClock.NowUs());
+        });
     }
 
     /// <summary>「打开搜索」的快捷键（设置里关了搜索、或写成空串 = 不用）；按配置文字缓存解析结果。</summary>
@@ -561,8 +643,7 @@ internal sealed partial class AppHost
                 else _overview.Open(now, OverviewMode.App);
                 break;
             case HotCornerAction.ShowDesktop:
-                if (_config.Desktops.NativeShowDesktop) _nativeDesktop.Toggle();
-                else _overview.ToggleDesktop(now);
+                ToggleShowDesktop(now);
                 break;
         }
     }
@@ -732,7 +813,7 @@ internal sealed partial class AppHost
         var old = _config;
         LoadConfig();
         var cfg = _config;
-        if (cfg.Recognition != old.Recognition) _recognizer = new GestureRecognizer(cfg.Recognition, OnGesture);
+        if (cfg.EffectiveRecognition != old.EffectiveRecognition) _recognizer = new GestureRecognizer(cfg.EffectiveRecognition, OnGesture, diag: msg => Log.Info($"捏拢 / 散开：{msg}"));
         var map = ActiveMap(cfg);
         bool mapChanged = !map.Bindings.SequenceEqual(_activeMap.Bindings) || cfg.ThreeFingerTapMiddleClick != old.ThreeFingerTapMiddleClick;
         _activeMap = map;

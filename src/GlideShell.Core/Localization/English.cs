@@ -435,5 +435,20 @@ internal static class English
         ["桌面 {0}"] = "Desktop {0}",
         ["切换通知不可用"] = "switch notifications unavailable",
         ["注册切换通知失败 0x{0:X8}"] = "registering for switch notifications failed 0x{0:X8}",
+
+        // ---------- 关闭按钮、鼠标单击（#4 #5） ----------
+        ["不接管（中键原来的功能）"] = "Don't take over (keep the middle button's usual function)",
+        ["不显示"] = "Hidden",
+        ["关闭窗口"] = "Close the window",
+        ["不做什么"] = "Nothing",
+        ["关闭按钮"] = "Close button",
+        ["指针停在窗口上时显示的「×」放在哪个角"] = "Which corner the \"×\" appears in when the pointer rests on a window",
+        ["中键点窗口"] = "Middle-click a window",
+        ["在总览里用鼠标中键点窗口（和浏览器里中键关标签页一样）"] = "Middle-clicking a window in the overview (like middle-clicking a browser tab to close it)",
+        ["右键点窗口"] = "Right-click a window",
+        ["在总览里用鼠标右键点窗口（后台程序栏上的右键照常弹托盘菜单）"] = "Right-clicking a window in the overview (right-clicking the background apps bar still opens tray menus)",
+        ["单击"] = "Click",
+        ["中键点桌面"] = "Middle-click the desktop",
+        ["在桌面（壁纸）上点一下中键做什么（像 Mac 的「点按墙纸显示桌面」）。点在别的程序上，中键照常"] = "What a middle click on the desktop (wallpaper) does (like \"Click wallpaper to reveal desktop\" on a Mac). Middle clicks on other apps work as usual",
     }.ToFrozenDictionary(StringComparer.Ordinal);
 }
