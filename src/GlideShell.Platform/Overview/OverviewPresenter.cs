@@ -1,4 +1,5 @@
 using GlideShell.Core.Configuration;
+using GlideShell.Core.Desktops;
 using GlideShell.Core.Geometry;
 using GlideShell.Core.Motion;
 using GlideShell.Core.Overview;
@@ -646,16 +647,13 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     }
 
     /// <summary>
-    /// 桌面是不是正在显示（系统动画版显示桌面用，输入线程调用）：我们自己最小化的那些窗口都还最小化着、前台是桌面，
-    /// 或者前台本来就是桌面——后者是用任务栏按钮 / Win+D 显示的，我们手里没有最小化过的窗口，靠前台判断。
-    /// 实测（Win11 26300）任务栏的「显示桌面」命令之后前台仍是刚被最小化的那个窗口，所以前台窗口最小化着也算（#8）。
+    /// 桌面是不是正在显示（系统动画版显示桌面用，输入线程 / UI 线程调用）：我们自己最小化的那些窗口都还最小化着、前台是桌面；
+    /// 或者是用任务栏按钮 / Win+D / 系统命令显示的——我们手里没有最小化过的窗口，就看当前桌面上还有没有没最小化的普通窗口。
+    /// 只看前台不行：用户点一下桌面，前台也是桌面，但窗口都还开着，这时要显示桌面而不是拉回（#10）。
+    /// 实测（Win11 26300）任务栏的「显示桌面」命令之后前台仍是刚被最小化的那个窗口，所以前台是什么不作为条件（#8）。
     /// </summary>
-    public bool DesktopShowingNow()
-    {
-        if (DesktopShownNow() || IsDesktopForeground()) return true;
-        nint fg = User32.GetForegroundWindow();
-        return fg != 0 && User32.IsIconic(fg);
-    }
+    public bool DesktopShowingNow() =>
+        ShowDesktopState.Showing(DesktopShownNow(), WindowCatalog.AnyRestoredWindow(OwnWindows.ToHashSet()));
 
     /// <summary>
     /// 显示桌面：在预热好的场景上把每个窗口的「平铺位」设成推出屏幕的位置（<see cref="OverviewScene.PushAside"/>），
@@ -929,6 +927,11 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
                 break;
             case OverlayMouse.RightUp:
                 if (!_dragging && !_draggingDesktop && overlay.Dock is { } dock && dock.Contains(x, y)) ActivateDock(dock.HitTest(x, y), menu: true, (x, y));
+                else if (!_dragging && !_draggingDesktop && _config().RightClick == WindowClickAction.Close && WindowAt(overlay, x, y) is { } rightId) CloseWindow(rightId);
+                break;
+            case OverlayMouse.MiddleUp:
+                // #4：中键点窗口卡片关闭它（和浏览器里中键关标签页一样）；后台程序栏上不处理
+                if (!_dragging && !_draggingDesktop && _config().MiddleClick == WindowClickAction.Close && WindowAt(overlay, x, y) is { } middleId) CloseWindow(middleId);
                 break;
         }
     }
@@ -1042,6 +1045,20 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     });
 
     /// <summary>按下处的窗口（只有能把窗口移到别的桌面时才算，按在桌面条上不算）。</summary>
+    /// <summary>
+    /// 指针下的窗口卡片（中键 / 右键点窗口用，#4）：展开落定、没在翻页、桌面条收起、不在后台程序栏上时才算。
+    /// </summary>
+    private long? WindowAt(OverlayWindow overlay, double x, double y)
+    {
+        if (!_labelsShown || Controller.Mode is not (OverviewMode.All or OverviewMode.App)) return null;
+        if (overlay.Dock is { } dock && dock.Contains(x, y)) return null;
+        long now = HostClock.NowUs();
+        if (overlay.Bar is { } bar && bar.Contains(x, y, Controller.BarExpansionAt(now))) return null;
+        var scene = Controller.Scene;
+        int index = scene.HitTest(x, y, Controller.ProgressAt(now), Controller.BarExpansionAt(now));
+        return index >= 0 && scene.IsPresent(index) ? scene.Windows[index].Id : null;
+    }
+
     private long? PressedWindow(OverlayWindow overlay, double x, double y)
     {
         if (_desktops is not { CanMoveWindows: true } || overlay.Bar is not { } bar || _barState.Count < 2) return null;
@@ -1909,10 +1926,12 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     {
         var scene = Controller.Scene;
         int hovered = _hoveredId is { } id ? scene.IndexOf(id) : -1;
-        // 关闭按钮跟着标题一起显示（展开落定、桌面条收起、没有在翻页 / 拖动 / 补位），画在悬停窗口的左上角
-        RectD? closeTile = _labelsShown && hovered >= 0 && scene.IsPresent(hovered) ? scene.Tile(hovered, 0) : null;
+        var placement = _config().CloseButton;
+        // 关闭按钮跟着标题一起显示（展开落定、桌面条收起、没有在翻页 / 拖动 / 补位），画在悬停窗口的左上 / 右上角；选了「不显示」就不画（#4）
+        RectD? closeTile = placement != CloseButtonPlacement.Hidden && _labelsShown && hovered >= 0 && scene.IsPresent(hovered) ? scene.Tile(hovered, 0) : null;
         foreach (var o in _overlays)
         {
+            o.CloseButtonPlacement = placement == CloseButtonPlacement.Right ? CloseButtonPlacement.Right : CloseButtonPlacement.Left;
             o.SetDecorations(_labelsShown, hovered);
             o.SetBarDecorations(_barShown, _barExpanded, _barHovered);
             o.SetCloseButton(closeTile is { } t && o.Monitor.WorkArea.Intersects(t) ? t : null);

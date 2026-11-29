@@ -63,6 +63,9 @@ internal sealed unsafe class WindowDecor
     /// <summary>UI 线程：卡片在屏幕上的圆角半径（DIP，不随窗口缩放）。悬停框与卡片同心，占位卡片用同样的圆角。</summary>
     public double CardRadiusDip { get; set; } = GlideShell.Core.Configuration.OverviewConfig.DefaultCardRadius;
 
+    /// <summary>UI 线程：关闭按钮放在卡片左上还是右上（#4）。</summary>
+    public CloseButtonPlacement CloseButtonPlacement { get; set; } = CloseButtonPlacement.Left;
+
     /// <summary>卡片圆角（物理像素，取到半像素，图按它缓存）。</summary>
     private double CardRadiusPx(Entry e) => Math.Round(CardRadiusDip * Dpi * 2) / 2;
 
@@ -237,7 +240,7 @@ internal sealed unsafe class WindowDecor
                 e.Ring?.Place(r.Inflate(ringOut, ringOut), hover);
                 if (e.Close != 0)
                 {
-                    var b = CloseButton.Rect(r, dpi);
+                    var b = CloseButton.Rect(r, dpi, CloseButtonPlacement);
                     SetVisual(e.Close, b.Left, b.Top, hover, ref e.CloseHidden);
                 }
             }

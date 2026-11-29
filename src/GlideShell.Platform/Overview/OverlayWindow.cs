@@ -151,6 +151,7 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
         }
         _layer = next;
         if (decor is not null && _decorRoot is not null && _layer is SharedThumbnailLayer) _decor ??= new WindowDecor(decor, _decorRoot, Monitor);
+        if (_decor is not null) _decor.CloseButtonPlacement = _closePlacement;
         if (decor is not null && _barDecorRoot is not null && _layer is SharedThumbnailLayer) _barDecor ??= new BarDecor(decor, _barDecorRoot, _barGlassRoot!, Handle, Monitor);
         if (decor is not null && _dockRoot is not null && _layer is SharedThumbnailLayer) _dockDecor ??= new DockDecor(decor, _dockRoot, _dockGlassRoot!, Handle, Monitor);
         if (decor is not null && _searchRoot is not null && _layer is SharedThumbnailLayer) _searchDecor ??= new SearchDecor(decor, _searchRoot, _searchGlassRoot!, Handle, Monitor);
@@ -515,13 +516,26 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
     /// <summary>当前显示的关闭按钮（屏幕坐标，没有为 null）。</summary>
     public RectD? CloseButtonRect => _closeButton;
 
+    /// <summary>关闭按钮放在左上还是右上（#4）；不显示时宿主不调用 <see cref="SetCloseButton"/>。</summary>
+    public CloseButtonPlacement CloseButtonPlacement
+    {
+        get => _closePlacement;
+        set
+        {
+            _closePlacement = value;
+            if (_decor is not null) _decor.CloseButtonPlacement = value;
+        }
+    }
+
+    private CloseButtonPlacement _closePlacement = CloseButtonPlacement.Left;
+
     /// <summary>
-    /// UI 线程：在 <paramref name="tile"/>（悬停窗口的平铺位）左上角显示关闭按钮，null = 不显示。
+    /// UI 线程：在 <paramref name="tile"/>（悬停窗口的平铺位）左上 / 右上角显示关闭按钮，null = 不显示。
     /// 共享缩略图模式下按钮是最上面一支里的图片视觉（盖在窗口缩略图上）；经典模式用 GDI 画（只露出窗口外的部分）。
     /// </summary>
     public void SetCloseButton(RectD? tile)
     {
-        var button = tile is { } t ? CloseButton.Rect(t, Monitor.DpiScale) : (RectD?)null;
+        var button = tile is { } t ? CloseButton.Rect(t, Monitor.DpiScale, _closePlacement) : (RectD?)null;
         if (button == _closeButton) return;
         _closeButton = button;
         if (_dragRoot is not null && _shared is not null && _layer is SharedThumbnailLayer && !DecorActive)
@@ -855,6 +869,11 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
             case 0x0205 /* WM_RBUTTONUP */:
                 Mouse(OverlayMouse.RightUp, lParam);
                 return 0;
+            case 0x0207 /* WM_MBUTTONDOWN */:
+                return 0;
+            case 0x0208 /* WM_MBUTTONUP */:
+                Mouse(OverlayMouse.MiddleUp, lParam);
+                return 0;
             case User32.WM_CAPTURECHANGED:
                 if (!_releasingCapture) _onMouse(this, OverlayMouse.Lost, 0, 0); // 被别人抢走（例如系统弹窗）：按取消处理
                 return 0;
@@ -1055,4 +1074,7 @@ internal enum OverlayMouse
 
     /// <summary>右键松开（触摸板双指轻点）。</summary>
     RightUp,
+
+    /// <summary>中键松开（#4：中键点窗口卡片关闭它）。</summary>
+    MiddleUp,
 }

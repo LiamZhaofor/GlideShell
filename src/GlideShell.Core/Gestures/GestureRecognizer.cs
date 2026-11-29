@@ -49,11 +49,16 @@ public sealed class GestureRecognizer
     private long _lastFrameDevUs;
     private GestureAxis _axis;
     private GestureDirection _direction;
+    private double? _pinchRadius; // 捏拢 / 散开的基准：基准时刻的平均半径
+    private double _pinchCx, _pinchCy; // 基准时刻的质心（半径变化要和质心移动比）
+    private double _pinchMaxDr; // 这次手势里最大的半径变化（诊断日志用）
+    private readonly Action<string>? _diag;
 
-    public GestureRecognizer(GestureSettings settings, Action<GestureEvent> sink)
+    public GestureRecognizer(GestureSettings settings, Action<GestureEvent> sink, Action<string>? diag = null)
     {
         _settings = settings;
         _sink = sink;
+        _diag = diag;
         _velocity = new VelocityTracker(settings.VelocityWindowMs);
     }
 
@@ -81,6 +86,7 @@ public sealed class GestureRecognizer
                 _belowSinceDevUs = null;
                 _maxMove = 0;
                 ResetTranslation();
+                ResetPinch(frame);
                 HandlePossible(frame, touching);
                 break;
             case State.Possible:
@@ -123,6 +129,7 @@ public sealed class GestureRecognizer
             _lastTouching = touching;
             _maxFingers = Math.Max(_maxFingers, touching);
             ResetTranslation();
+            ResetPinch(frame); // 捏拢 / 散开的基准也跟着重新取
         }
         _maxMove = Math.Max(_maxMove, Math.Sqrt(_tx * _tx + _ty * _ty));
 
@@ -168,7 +175,76 @@ public sealed class GestureRecognizer
         _velocity.Add(dev, _tx, _ty);
         double dist = Math.Sqrt(_tx * _tx + _ty * _ty);
         bool settled = dev - _countChangedDevUs >= _settings.FingerSettleMs * 1000;
+
+        // 捏拢 / 散开（#3）：手指到质心的平均距离明显变了，而且变化比质心移动还大（滑动时手指是一起走的，
+        // 半径几乎不变）。先于滑动判定，免得对称的捏拢因为质心抖动被当成滑动。
+        if (TryPinch(frame, touching)) return;
+
         if (dist >= _settings.SlopMm && (settled || dist >= 2 * _settings.SlopMm)) Begin(frame, touching);
+    }
+
+    /// <summary>
+    /// 捏拢 / 散开（#3）。基准是这组手指（4 指以上）落定那一刻的平均半径与质心；之后半径变化超过
+    /// <see cref="GestureSettings.PinchMm"/>、并且是质心位移的 <see cref="GestureSettings.PinchDominance"/> 倍以上，
+    /// 就报一次捏拢 / 散开并结束这次手势。滑动开始以后也照样检查（真机上四指落下时质心常常先抖过滑动阈值），
+    /// 这时先把已经开始的滑动取消掉，让动作回到原样。默认 3 指起（拇指常常不算触点，见 <see cref="GestureSettings.PinchMinFingers"/>）。
+    /// </summary>
+    private bool TryPinch(ContactFrame frame, int touching)
+    {
+        if (_settings.PinchMm <= 0 || touching < _settings.PinchMinFingers) return false;
+        var (radius, cx, cy) = Spread();
+        if (_pinchRadius is not { } baseline)
+        {
+            _pinchRadius = radius;
+            _pinchCx = cx;
+            _pinchCy = cy;
+            return false;
+        }
+        double dr = radius - baseline;
+        double move = Math.Sqrt((cx - _pinchCx) * (cx - _pinchCx) + (cy - _pinchCy) * (cy - _pinchCy));
+        if (Math.Abs(dr) > Math.Abs(_pinchMaxDr)) _pinchMaxDr = dr;
+        if (Math.Abs(dr) < _settings.PinchMm || Math.Abs(dr) < _settings.PinchDominance * move) return false;
+
+        long hostUs = frame.HostTimeUs, devUs = frame.DeviceTimeUs;
+        // 已经在跟手的滑动（例如总览开始展开）：取消，回到手势前；还在 Possible：让预热作废
+        if (_state == State.Tracking) Emit(GestureKind.Swipe, GesturePhase.Cancelled, hostUs, devUs, 0, 0);
+        else if (_possibleEmitted) Emit(GestureKind.Swipe, GesturePhase.Failed, hostUs, devUs, 0, 0);
+        _fingers = touching;
+        _axis = GestureAxis.Vertical; // 捏拢 / 散开没有轴，取竖向只为让事件字段有意义
+        _direction = dr > 0 ? GestureDirection.Out : GestureDirection.In;
+        _diag?.Invoke($"{touching} 指{(dr > 0 ? "散开" : "捏拢")}：半径 {baseline:F1} → {radius:F1}mm（变化 {dr:+0.0;-0.0}，质心移动 {move:F1}）");
+        Emit(GestureKind.Pinch, GesturePhase.Ended, hostUs, devUs, 0, 0);
+        _state = State.Draining; // 一次手势只报一次：手指还按着也不再有事件
+        return true;
+    }
+
+    private void ResetPinch(ContactFrame frame)
+    {
+        _pinchRadius = null;
+        _pinchMaxDr = 0;
+    }
+
+    /// <summary>按下中的手指的质心与到质心的平均距离（毫米）。</summary>
+    private (double Radius, double Cx, double Cy) Spread()
+    {
+        double sx = 0, sy = 0;
+        int n = 0;
+        for (int i = 0; i < _trackedCount; i++)
+        {
+            if (_tracked[i].Palm) continue;
+            sx += _tracked[i].X;
+            sy += _tracked[i].Y;
+            n++;
+        }
+        if (n == 0) return (0, 0, 0);
+        double cx = sx / n, cy = sy / n, sum = 0;
+        for (int i = 0; i < _trackedCount; i++)
+        {
+            if (_tracked[i].Palm) continue;
+            double dx = _tracked[i].X - cx, dy = _tracked[i].Y - cy;
+            sum += Math.Sqrt(dx * dx + dy * dy);
+        }
+        return (sum / n, cx, cy);
     }
 
     private void Begin(ContactFrame frame, int touching)
@@ -192,10 +268,19 @@ public sealed class GestureRecognizer
         var (vx, vy) = _velocity.Velocity(dev);
         if (touching <= 1)
         {
+            if (_fingers >= _settings.PinchMinFingers && _pinchMaxDr != 0)
+                _diag?.Invoke($"{_fingers} 指滑动结束：半径最大变化 {_pinchMaxDr:+0.0;-0.0}mm（不到捏拢 / 散开的 {_settings.PinchMm:F0}mm 或不如整体移动明显）");
             Emit(GestureKind.Swipe, GesturePhase.Ended, frame.HostTimeUs, dev, vx, vy);
             _state = touching == 0 ? State.Idle : State.Draining;
             return;
         }
+        // 四指以上滑动途中也可能是捏拢 / 散开（落指时质心先抖过了滑动阈值）：确认是的话取消滑动
+        if (touching != _lastTouching)
+        {
+            _lastTouching = touching;
+            ResetPinch(frame);
+        }
+        if (TryPinch(frame, touching)) return;
         Emit(GestureKind.Swipe, GesturePhase.Changed, frame.HostTimeUs, dev, vx, vy);
     }
 

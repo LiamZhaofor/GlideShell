@@ -4,6 +4,12 @@ public enum GestureKind
 {
     Swipe,
     Tap,
+
+    /// <summary>
+    /// 捏拢 / 散开（macOS：捏拢 = 启动台，散开 = 显示桌面）：手指一起向中间收或向外张开，一次手势只报一次（<see cref="GesturePhase.Ended"/>），
+    /// 方向在 <see cref="GestureEvent.Direction"/>（<see cref="GestureDirection.In"/> / <see cref="GestureDirection.Out"/>）。
+    /// </summary>
+    Pinch,
 }
 
 public enum GesturePhase
@@ -38,6 +44,12 @@ public enum GestureDirection
     Down,
     Left,
     Right,
+
+    /// <summary>捏拢（手指向中间收）。只用于 <see cref="GestureKind.Pinch"/>。</summary>
+    In,
+
+    /// <summary>散开（手指向外张开）。只用于 <see cref="GestureKind.Pinch"/>。</summary>
+    Out,
 }
 
 /// <summary>

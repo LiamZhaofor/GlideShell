@@ -110,6 +110,41 @@ public static unsafe class WindowCatalog
         return handles;
     }
 
+    /// <summary>
+    /// 当前虚拟桌面上有没有没最小化的普通窗口（总览会收录的那种）——没有就是「桌面显示着」（#10）。
+    /// 按 Z 序找到第一个就返回，只用本进程内的廉价查询（外壳 cloak 位就能排除其他桌面上的窗口），不查虚拟桌面接口。
+    /// </summary>
+    public static bool AnyRestoredWindow(ICollection<nint>? ownWindows = null)
+    {
+        foreach (nint hwnd in ZOrder())
+            if (IsRestoredAppWindow(hwnd, ownWindows)) return true;
+        return false;
+    }
+
+    /// <summary>这个窗口是不是当前桌面上没最小化的普通窗口（<see cref="AnyRestoredWindow"/> 的单个判断）。</summary>
+    public static bool IsRestoredAppWindow(nint hwnd, ICollection<nint>? ownWindows = null)
+    {
+        if (!User32.IsWindowVisible(hwnd) || User32.IsIconic(hwnd)) return false;
+        int cloaked = 0;
+        Dwmapi.DwmGetWindowAttribute(hwnd, Dwmapi.DWMWA_CLOAKED, &cloaked, sizeof(int));
+        long ex = User32.GetWindowLongPtrW(hwnd, User32.GWL_EXSTYLE);
+        var bounds = VisibleBounds(hwnd);
+        var probe = new WindowProbe(
+            Visible: true,
+            ToolWindow: (ex & User32.WS_EX_TOOLWINDOW) != 0,
+            AppWindow: (ex & User32.WS_EX_APPWINDOW) != 0,
+            NoActivate: (ex & User32.WS_EX_NOACTIVATE) != 0,
+            HasOwner: User32.GetWindow(hwnd, User32.GW_OWNER) != 0,
+            Cloaked: cloaked,
+            ClassName: ClassName(hwnd),
+            TitleLength: User32.GetWindowTextLengthW(hwnd),
+            Width: (int)bounds.Width,
+            Height: (int)bounds.Height,
+            OnCurrentDesktop: null,
+            IsOwnWindow: ownWindows?.Contains(hwnd) == true);
+        return WindowFilter.Reject(probe) is null;
+    }
+
     public static string Title(nint hwnd)
     {
         int len = User32.GetWindowTextLengthW(hwnd);

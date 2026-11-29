@@ -80,23 +80,50 @@ public sealed unsafe partial class MouseButtonGestures : IDisposable
     public bool Hooked => _hook != 0;
     private nint _sink; // 收原始输入的仅消息窗口
     private MouseDragButton _held = MouseDragButton.None; // 正按着、被拦截的键
+    private bool _tapOnly; // 拦下的只是中键单击（#5，不做拖动）：松开时执行动作而不是补发点击
+    private bool _tapMoved; // 单击途中拖开了：不算单击
+    private bool _tapEligible; // 拖动手势键按下时就在桌面上、而且这个键配置了单击动作：没拖开就执行动作
+    private long _tapDownUs;
+    private const int TapSlopPx = 6;
+    private const long TapMaxUs = 500_000; // 按住超过半秒再松开不算单击（可能是想拖动或在看什么）
+
+    /// <summary>这个键单击时要做什么（目前只有中键可以配置，#5）。</summary>
+    private MouseTapAction TapAction(MouseDragButton button)
+        => button == MouseDragButton.Middle ? _config().MiddleClick : MouseTapAction.None;
+
+    /// <summary>
+    /// 指针下是不是桌面本身（#5：像 macOS Sonoma「点按墙纸显示桌面」，只在点桌面时接管）：
+    /// 根窗口是 Progman / WorkerW（桌面图标那一层在它们里面）。点在别的程序上，中键照常是那个程序的中键。
+    /// </summary>
+    private static bool TapTargetsDesktop(int x, int y)
+    {
+        nint hwnd = WindowFromPoint(new User32.POINT { X = x, Y = y });
+        if (hwnd == 0) return false;
+        nint root = GetAncestor(hwnd, 2 /* GA_ROOT */);
+        string cls = Shell.WindowCatalog.ClassName(root == 0 ? hwnd : root);
+        return cls is "Progman" or "WorkerW";
+    }
     private bool _rawSeen; // 这次按住期间收到过相对位移的原始输入
     private bool _rawRegistered, _rawFailureLogged; // 钩子线程
     private int _lastX, _lastY;
 
     /// <param name="travel">切一个桌面、完全展开总览各要多少毫米（与触摸板同一套配置）。</param>
     /// <param name="onGesture">在本线程上调用（必须很快返回，同触摸板手势的输入线程约定）。</param>
+    /// <param name="onTap">没拖开的单击在配置了动作时（#5，例如中键 = 显示桌面）在本线程上调用：宿主负责执行，不再补发原来的点击。</param>
     public MouseButtonGestures(Func<MouseGesturesConfig> config, Func<(double DesktopTravelMm, double OverviewTravelMm)> travel, Func<bool> suppressed,
-        Action<GestureEvent> onGesture)
+        Action<GestureEvent> onGesture, Action<MouseDragButton>? onTap = null)
     {
         _config = config;
         _travel = travel;
         _suppressed = suppressed;
+        _onTap = onTap;
         _recognizer = new MouseDragRecognizer(onGesture);
         s_instance = this;
         _thread = new Thread(Run) { IsBackground = true, Name = "GlideShell.MouseHook", Priority = ThreadPriority.Highest };
         _thread.Start();
     }
+
+    private readonly Action<MouseDragButton>? _onTap;
 
     private void Run()
     {
@@ -196,6 +223,12 @@ public sealed unsafe partial class MouseButtonGestures : IDisposable
         {
             if (message == WmMouseMove)
             {
+                if (_tapOnly)
+                {
+                    // 单击当动作用（#5）：按住拖开了就不算单击，松开时补发原来的点击
+                    if (Math.Max(Math.Abs(m->X - _lastX), Math.Abs(m->Y - _lastY)) > TapSlopPx) _tapMoved = true;
+                    return false;
+                }
                 // 收不到原始输入时退回指针坐标差（到屏幕边上就没有位移了）；指针照常移动
                 if (!_rawSeen) _recognizer.Move(m->X - _lastX, m->Y - _lastY, now);
                 _lastX = m->X;
@@ -206,19 +239,44 @@ public sealed unsafe partial class MouseButtonGestures : IDisposable
             {
                 var button = _held;
                 _held = MouseDragButton.None;
+                if (_tapOnly)
+                {
+                    _tapOnly = false;
+                    // 很快地点一下、没拖开：执行动作；否则当作没拦过，补发这次点击
+                    if (!_tapMoved && now - _tapDownUs <= TapMaxUs && _onTap is { } tap) tap(button);
+                    else PostThreadMessageW(_threadId, WmApp, (nint)(int)button, 0);
+                    return true;
+                }
                 PostThreadMessageW(_threadId, WmRawOff, 0, 0);
                 // 没拖开：补发这次点击（在钩子回调之外发，见 Run）
-                if (!_recognizer.Release(now)) PostThreadMessageW(_threadId, WmApp, (nint)(int)button, 0);
+                if (!_recognizer.Release(now))
+                {
+                    if (_tapEligible && _onTap is { } tap) tap(button);
+                    else PostThreadMessageW(_threadId, WmApp, (nint)(int)button, 0);
+                }
                 return true;
             }
             return false;
         }
 
         var cfg = _config();
-        if (cfg.Button == MouseDragButton.None) return false;
-        if (ButtonOf(message, m->MouseData, out bool pressed) != cfg.Button || !pressed) return false;
+        var pressedButton = ButtonOf(message, m->MouseData, out bool pressed);
+        if (!pressed || pressedButton == MouseDragButton.None) return false;
+        if (pressedButton != cfg.Button)
+        {
+            // 不是拖动手势的键：只有配置了单击动作（#5：中键 = 显示桌面）才拦，而且只在桌面或空白处——见 TapTargetsDesktop
+            if (_onTap is null || TapAction(pressedButton) == MouseTapAction.None || _suppressed() || !TapTargetsDesktop(m->X, m->Y)) return false;
+            _held = pressedButton;
+            _tapOnly = true;
+            _tapMoved = false;
+            _tapDownUs = now;
+            _lastX = m->X;
+            _lastY = m->Y;
+            return true;
+        }
         if (_suppressed()) return false;
         _held = cfg.Button;
+        _tapEligible = _onTap is not null && TapAction(cfg.Button) != MouseTapAction.None && TapTargetsDesktop(m->X, m->Y);
         _rawSeen = false;
         PostThreadMessageW(_threadId, WmRawOn, 0, 0);
         _lastX = m->X;
@@ -297,6 +355,12 @@ public sealed unsafe partial class MouseButtonGestures : IDisposable
 
     [LibraryImport("user32.dll")]
     private static partial nint MonitorFromPoint(User32.POINT point, uint flags);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint WindowFromPoint(User32.POINT point);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint GetAncestor(nint hwnd, uint flags);
 
     [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

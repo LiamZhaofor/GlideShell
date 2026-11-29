@@ -37,11 +37,11 @@ Most native Windows multi-finger gestures work as "recognize a gesture → play 
 
 ## Install
 
-Download `GlideShell-2.4.0-win-x64-Setup.exe` from [Releases](https://github.com/LiamZhaofor/GlideShell/releases) and double-click it. No unzipping, no administrator rights.
+Download `GlideShell-2.5.0-win-x64-Setup.exe` from [Releases](https://github.com/LiamZhaofor/GlideShell/releases) and double-click it. No unzipping, no administrator rights.
 
 - The app is installed to `%LOCALAPPDATA%\Programs\GlideShell`; the installer lets you choose whether to add a Start menu entry and startup at sign-in.
 - To uninstall, go to Settings → Apps → Installed apps → GlideShell → Uninstall. It also exits the app first and confirms the system gestures have been restored before removing it.
-- A `GlideShell-2.4.0-win-x64.zip` (extract it and double-click **Install.cmd**) is also available. It installs exactly the same thing, and the two paths upgrade over each other; the scripts live in `build/install.ps1` and `build/uninstall.ps1` if you'd rather not use an installer. `uninstall.ps1 -Purge` removes settings and logs as well.
+- A `GlideShell-2.5.0-win-x64.zip` (extract it and double-click **Install.cmd**) is also available. It installs exactly the same thing, and the two paths upgrade over each other; the scripts live in `build/install.ps1` and `build/uninstall.ps1` if you'd rather not use an installer. `uninstall.ps1 -Purge` removes settings and logs as well.
 - The app is not code-signed, so Windows may warn that it "can't verify the publisher" the first time it runs.
 
 Upgrading:
