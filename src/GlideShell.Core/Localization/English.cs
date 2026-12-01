@@ -75,6 +75,8 @@ internal static class English
         ["鼠标按键手势没开，不装钩子"] = "Mouse button gestures are off, so no hook is installed",
         ["已安装（{0}）"] = "Installed ({0})",
         ["没装上：鼠标按键手势用不了"] = "Not installed: mouse button gestures won't work",
+        ["；按键最慢 {0}ms 才处理完"] = "; slowest button event took {0}ms to handle",
+        ["；{0} 次按下没拦住，已放行松开"] = "; {0} presses got through before the hook, so their release was let through too",
         ["三指轻点 = 中键"] = "Three-finger tap = middle click",
         ["关掉了，三指轻点交给 Windows"] = "Turned off; three-finger tap is left to Windows",
         ["本次运行识别 {0} 次，发送失败 {1} 次"] = "Recognized {0} times this session, {1} failed to send",

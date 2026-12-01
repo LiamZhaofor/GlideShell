@@ -61,10 +61,13 @@ internal sealed partial class AppHost
 
         checks.Add(new(T("键盘钩子"), KeyboardHook.Active ? CheckLevel.Ok : CheckLevel.Warning,
             KeyboardHook.Active ? T("已安装（Alt+Tab、Ctrl+Win+←/→）") : T("没装上：Alt+Tab、Ctrl+Win+←/→ 交给 Windows")));
+        // 钩子处理晚了的话，拦下的按下会漏进系统（#17）：最慢一次多久、补救过几次
+        string hookTiming = MouseButtonGestures.SlowestButtonMs > 0 ? F("；按键最慢 {0}ms 才处理完", MouseButtonGestures.SlowestButtonMs) : "";
+        if (MouseButtonGestures.LeakedPresses > 0) hookTiming += F("；{0} 次按下没拦住，已放行松开", MouseButtonGestures.LeakedPresses);
         checks.Add(cfg.Mouse.Button == MouseDragButton.None
             ? new(T("鼠标钩子"), CheckLevel.Info, T("鼠标按键手势没开，不装钩子"))
-            : new(T("鼠标钩子"), _mouseGestures?.Hooked == true ? CheckLevel.Ok : CheckLevel.Warning,
-                _mouseGestures?.Hooked == true ? F("已安装（{0}）", SettingsModel.MouseButtonLabel(cfg.Mouse.Button)) : T("没装上：鼠标按键手势用不了")));
+            : new(T("鼠标钩子"), _mouseGestures?.Hooked != true ? CheckLevel.Warning : MouseButtonGestures.LeakedPresses > 0 ? CheckLevel.Warning : CheckLevel.Ok,
+                _mouseGestures?.Hooked == true ? F("已安装（{0}）", SettingsModel.MouseButtonLabel(cfg.Mouse.Button)) + hookTiming : T("没装上：鼠标按键手势用不了")));
 
         // 三指轻点 = 中键：识别了几次、SendInput 失败几次；钩子装着时再看补发的中键有没有进系统的输入流
         int taps = Volatile.Read(ref _middleClicks), tapFailures = Volatile.Read(ref _middleClickFailures);

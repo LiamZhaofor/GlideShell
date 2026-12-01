@@ -47,6 +47,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     private readonly SharedThumbnailSource _shared;
     private readonly VirtualDesktopService? _desktops;
     private DesktopState _barState = DesktopState.Empty; // UI 线程：本次会话桌面条上的桌面
+    private bool _barLaidOut; // UI 线程：本次会话的窗口区域给桌面条让了位（打开时有两个以上桌面）。删到只剩一个也留着桌面条
     private List<OverviewWindow> _barWindows = []; // UI 线程：各桌面不是最小化的窗口（Z 序），放大进入后交焦点用
     private List<OverviewWindow> _allWindows = []; // UI 线程：各桌面的全部窗口（Z 序），排各桌面的页
     private Guid? _homeDesktop; // UI 线程：打开总览时所在的桌面（那一页带壁纸，本次会话不能删）
@@ -512,6 +513,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         // 桌面条里各桌面的窗口：跨桌面再枚举一次（最小化的不在桌面画面里）
         long t3 = HostClock.NowUs();
         _barState = bar ? desktops : DesktopState.Empty;
+        _barLaidOut = bar;
         _barRefreshPending = false;
         _allWindows = bar ? WindowCatalog.Snapshot(monitors, OwnWindows.ToHashSet(), allDesktops: true) : [];
         _barWindows = _allWindows.Where(w => !w.IsMinimized).ToList();
@@ -833,6 +835,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         _pageTarget = null;
         _pageFrom = null;
         _homeDesktop = null;
+        _barLaidOut = false;
         _pageBuffers = null;
         _moved.Clear();
         _dropMove = null;
@@ -1061,7 +1064,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
 
     private long? PressedWindow(OverlayWindow overlay, double x, double y)
     {
-        if (_desktops is not { CanMoveWindows: true } || overlay.Bar is not { } bar || _barState.Count < 2) return null;
+        if (_desktops is not { CanMoveWindows: true } || overlay.Bar is not { } bar || _barState.Count == 0) return null; // 只剩一个桌面也能拖到「+」上
         if (overlay.CloseButtonRect is { } close && CloseButton.Hit(close, x, y)) return null; // 按在关闭按钮上：不拖
         long now = HostClock.NowUs();
         if (bar.Contains(x, y, Controller.BarExpansionAt(now))) return null;
@@ -1330,7 +1333,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         {
             if (Controller.RemoveWindow(id, HostClock.NowUs()) is { } after)
                 foreach (var o in _overlays) o.ReplaceScene(Controller.Page, after);
-            if (Controller.Mode == OverviewMode.All && _barState.Count >= 2) RefreshBarThumbnails();
+            if (Controller.Mode == OverviewMode.All && _barState.Count > 0) RefreshBarThumbnails();
             return;
         }
         nint popup = User32.GetWindow(hwnd, 6 /* GW_ENABLEDPOPUP */);
@@ -1390,12 +1393,15 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         }, TaskScheduler.Default);
     }
 
-    /// <summary>桌面增删后：按最新的桌面列表重新准备桌面条与各页（窗口区域不动）。</summary>
+    /// <summary>
+    /// 桌面增删后：按最新的桌面列表重新准备桌面条与各页（窗口区域不动）。
+    /// 删到只剩一个桌面时桌面条留着（那一个桌面加「+」，没有「×」），否则删掉的桌面会一直留在条上（#16）。
+    /// </summary>
     private void RefreshBar()
     {
         if (!_shown || _desktops is null || _switchTarget is not null) return;
         var state = _desktops.State;
-        if (state.Count < 2 || state.CurrentIndex < 0) return;
+        if (state.Count < 1 || state.CurrentIndex < 0) return;
         var old = _barState;
         var oldPages = Controller.Pages;
         if (!RefreshBarThumbnails()) return;
@@ -1421,7 +1427,10 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         _barStateHomeIndex = home;
     }
 
-    /// <summary>按最新的桌面列表与各桌面的窗口重新准备桌面条（缩略图里的窗口跟着变）。桌面不到两个时返回 false。</summary>
+    /// <summary>
+    /// 按最新的桌面列表与各桌面的窗口重新准备桌面条（缩略图里的窗口跟着变）。
+    /// 窗口区域没给桌面条让位（打开时只有一个桌面）且桌面不到两个，或者一个桌面也没有时，返回 false。
+    /// </summary>
     private bool RefreshBarThumbnails()
     {
         if (!_shown || _desktops is null || Controller.Mode != OverviewMode.All) return false;
@@ -1432,7 +1441,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
             return false;
         }
         var state = _desktops.State;
-        if (state.Count < 2 || state.CurrentIndex < 0) return false;
+        if (state.Count < (_barLaidOut ? 1 : 2) || state.CurrentIndex < 0) return false;
         var monitors = _overlays.Select(o => o.Monitor).ToList();
         _barState = state;
         _barRefreshPending = false;

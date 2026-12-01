@@ -10,7 +10,8 @@ namespace GlideShell.Platform.Input;
 /// 鼠标按键手势的 Windows 实现，都在一个专门的线程上（钩子慢了整个系统的指针都会卡，不能放在会忙的 UI 线程上）：
 /// <list type="bullet">
 /// <item>低级鼠标钩子：按下配置的键时吞掉它（松开也吞）；没拖开就松开时补发一次原来的按下 + 松开（带标记，钩子放行），
-/// 后退 / 前进 / 中键照常工作。指针照常移动。</item>
+/// 后退 / 前进 / 中键照常工作。指针照常移动。系统没等钩子、按下已经漏进去了的话，松开也放行，
+/// 系统里的按键状态始终配对（否则那个键在系统里一直按着，别处都点不动，#17）。</item>
 /// <item>原始输入（RIDEV_INPUTSINK）：按住期间的位移取鼠标的原始位移（不带指针加速、指针到了屏幕边上也照样有），
 /// 与 Mac Mouse Fix 一样；收不到原始输入（远程桌面、绘图板等绝对坐标设备）时退回钩子里的指针坐标差。</item>
 /// </list>
@@ -206,9 +207,20 @@ public sealed unsafe partial class MouseButtonGestures : IDisposable
     }
 
     private static int s_markedMiddleSeen;
+    private static int s_leakedPresses, s_slowestButtonMs;
 
     /// <summary>钩子装着时，看到的自己补发的中键按下次数（诊断用：发出去的中键确实进了系统的输入流）。</summary>
     public static int MarkedMiddleSeen => Volatile.Read(ref s_markedMiddleSeen);
+
+    /// <summary>
+    /// 拦下的按下其实已经进了系统（钩子处理晚了，系统没等它），于是松开也放行、让系统里的按键状态配平的次数（#17，诊断用）。
+    /// </summary>
+    public static int LeakedPresses => Volatile.Read(ref s_leakedPresses);
+
+    /// <summary>按键事件从发生到钩子处理最晚的一次（毫秒，诊断用）：超过系统的 LowLevelHooksTimeout 时系统就不等钩子了。</summary>
+    public static int SlowestButtonMs => Volatile.Read(ref s_slowestButtonMs);
+
+    private int _downLagMs; // 这次拦下的按下，从发生到钩子处理用了多久
 
     /// <summary>钩子回调：返回 true 吞掉这次事件。</summary>
     private bool OnMouse(uint message, MsLlHookStruct* m)
@@ -235,28 +247,40 @@ public sealed unsafe partial class MouseButtonGestures : IDisposable
                 _lastY = m->Y;
                 return false;
             }
-            if (ButtonOf(message, m->MouseData, out bool down) == _held && !down)
+            if (ButtonOf(message, m->MouseData, out bool down) != _held) return false;
+            if (down)
+            {
+                // 按住期间又按下了同一个键：中间的松开没看到。上一次作废（不补发），按新的一次按下处理。
+                // 放行这个孤立的按下的话，接着的松开又被吞掉，系统里这个键就一直按着（见 SystemSeesDown）
+                AbandonHeld(now);
+            }
+            else
             {
                 var button = _held;
                 _held = MouseDragButton.None;
+                bool leaked = SystemSeesDown(button);
+                if (leaked)
+                {
+                    Interlocked.Increment(ref s_leakedPresses);
+                    Log.Warn($"鼠标按键手势：拦下的{Name(button)}按下已经进了系统（钩子晚了 {_downLagMs}ms），松开照常放行，免得系统里这个键一直按着");
+                }
                 if (_tapOnly)
                 {
                     _tapOnly = false;
-                    // 很快地点一下、没拖开：执行动作；否则当作没拦过，补发这次点击
+                    // 很快地点一下、没拖开：执行动作；否则当作没拦过，补发这次点击（按下已经进了系统时放行松开就是一次完整的点击）
                     if (!_tapMoved && now - _tapDownUs <= TapMaxUs && _onTap is { } tap) tap(button);
-                    else PostThreadMessageW(_threadId, WmApp, (nint)(int)button, 0);
-                    return true;
+                    else if (!leaked) PostThreadMessageW(_threadId, WmApp, (nint)(int)button, 0);
+                    return !leaked;
                 }
                 PostThreadMessageW(_threadId, WmRawOff, 0, 0);
                 // 没拖开：补发这次点击（在钩子回调之外发，见 Run）
                 if (!_recognizer.Release(now))
                 {
                     if (_tapEligible && _onTap is { } tap) tap(button);
-                    else PostThreadMessageW(_threadId, WmApp, (nint)(int)button, 0);
+                    else if (!leaked) PostThreadMessageW(_threadId, WmApp, (nint)(int)button, 0);
                 }
-                return true;
+                return !leaked;
             }
-            return false;
         }
 
         var cfg = _config();
@@ -272,6 +296,7 @@ public sealed unsafe partial class MouseButtonGestures : IDisposable
             _tapDownUs = now;
             _lastX = m->X;
             _lastY = m->Y;
+            NoteDownLag(m);
             return true;
         }
         if (_suppressed()) return false;
@@ -283,8 +308,56 @@ public sealed unsafe partial class MouseButtonGestures : IDisposable
         _lastY = m->Y;
         var (kx, ky) = ScaleAt(m->X, m->Y, cfg.Sensitivity);
         _recognizer.Press(now, kx, ky);
+        NoteDownLag(m);
         return true;
     }
+
+    /// <summary>上一次拦下的按下作废（没看到它的松开）：正在跟手的动作回到手势前的状态，不补发点击。</summary>
+    private void AbandonHeld(long now)
+    {
+        if (!_tapOnly)
+        {
+            PostThreadMessageW(_threadId, WmRawOff, 0, 0);
+            _recognizer.Cancel(now);
+        }
+        Log.Warn($"鼠标按键手势：{Name(_held)}按住期间又收到按下（没看到上一次的松开），上一次作废");
+        _held = MouseDragButton.None;
+        _tapOnly = false;
+    }
+
+    /// <summary>
+    /// 系统是不是已经认为这个键按着（#17）。按下被钩子拦下的话系统本不知道；但钩子处理得太晚（超过系统的 LowLevelHooksTimeout）时，
+    /// 系统不等它，把按下交给了指针下的窗口。这时再吞掉松开，系统里这个键就一直按着：按下时指针下的那个窗口一直占着鼠标，
+    /// 指针照常能动，点哪里都送不到别的窗口。低级钩子在系统更新异步键状态之前调用，所以这里读到的是这次松开之前的状态。
+    /// </summary>
+    private static bool SystemSeesDown(MouseDragButton button)
+    {
+        int vk = button switch
+        {
+            MouseDragButton.Middle => 0x04, // VK_MBUTTON
+            MouseDragButton.Back => 0x05, // VK_XBUTTON1
+            MouseDragButton.Forward => 0x06, // VK_XBUTTON2
+            _ => 0,
+        };
+        return vk != 0 && User32.GetAsyncKeyState(vk) < 0;
+    }
+
+    /// <summary>记下这次拦下的按下从发生到钩子处理完用了多久（事件时间戳与 GetTickCount 同一时基）。</summary>
+    private void NoteDownLag(MsLlHookStruct* m)
+    {
+        int lag = (int)((uint)Environment.TickCount - m->Time);
+        if (lag < 0 || lag > 60_000) lag = 0; // 时间戳不可信（个别注入的事件）
+        _downLagMs = lag;
+        if (lag > Volatile.Read(ref s_slowestButtonMs)) Volatile.Write(ref s_slowestButtonMs, lag); // 只有钩子线程写
+    }
+
+    private static string Name(MouseDragButton button) => button switch
+    {
+        MouseDragButton.Middle => "中键",
+        MouseDragButton.Forward => "前进键",
+        MouseDragButton.Back => "后退键",
+        _ => "按键",
+    };
 
     /// <summary>按下处所在屏的工作区尺寸 → 每像素多少毫米。</summary>
     private (double, double) ScaleAt(int x, int y, double sensitivity)
