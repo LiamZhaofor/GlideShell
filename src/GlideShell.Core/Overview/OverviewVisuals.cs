@@ -30,6 +30,18 @@ public static class OverviewVisuals
         return (emphasized ? EmphasizeForDismiss(rect, p) : rect, 1);
     }
 
+    /// <summary>
+    /// 从应用窗口视图回到总览时新出现的窗口（<see cref="OverviewScene.IsEntering"/>）：随淡入进度 <paramref name="fade"/>
+    /// （一般就是重排进度，见 <see cref="OverviewScene.FadeAt"/>）在平铺位上从略小放大到原大。
+    /// 画面（<see cref="OverviewController.WindowRects"/>）与命中判断（<see cref="OverviewScene.HitTest"/>）共用这一个比例。
+    /// </summary>
+    public static RectD EnteringRect(RectD rect, double fade) => rect.ScaleAroundCenter(0.92 + 0.08 * Math.Clamp(fade, 0, 1));
+
+    /// <summary>
+    /// 同上，正在进来的窗口的不透明度。命中判断也看它：淡入到一半以前不算点中（看都看不清的窗口不该被点到、更不该被中键 / 右键关掉）。
+    /// </summary>
+    public static double EnteringOpacity(double fade) => SmoothStep(0.25, 1, fade);
+
     /// <summary>背景遮罩不透明度：随进度线性加深，越界部分不再加深。</summary>
     public static double BackdropOpacity(double p, double max = 0.85) => Math.Clamp(p, 0, 1) * max;
 

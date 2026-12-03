@@ -37,6 +37,12 @@ public sealed record ShadowImage(int Width, int Height, int Downscale, double Ma
 public static class WindowShadow
 {
     /// <summary>
+    /// 「活动阴影」权重的特殊值：这个窗口不画阴影（两层都透明）。在总览里关掉的窗口原位缩小淡出时用——
+    /// 它的缩略图多半已经没有画面，阴影照画的话，垫在窗口下面的那部分阴影图会露出来，看上去是一块暗色残影（#20）。
+    /// </summary>
+    public const double None = -1;
+
+    /// <summary>
     /// 画出某个大小窗口的阴影图（物理像素尺寸 <paramref name="widthPx"/>×<paramref name="heightPx"/>，DPI 缩放 <paramref name="dpiScale"/>）。
     /// 窗口下面也要有值（缩略图不透明、盖在上面，但圆角会露出来，放大插值也会用到），取最近那条边外的值，见下文。
     /// </summary>

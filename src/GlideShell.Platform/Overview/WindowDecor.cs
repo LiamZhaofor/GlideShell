@@ -63,7 +63,7 @@ internal sealed unsafe class WindowDecor
     /// <summary>UI 线程：卡片在屏幕上的圆角半径（DIP，不随窗口缩放）。悬停框与卡片同心，占位卡片用同样的圆角。</summary>
     public double CardRadiusDip { get; set; } = GlideShell.Core.Configuration.OverviewConfig.DefaultCardRadius;
 
-    /// <summary>UI 线程：关闭按钮放在卡片左上还是右上（#4）。</summary>
+    /// <summary>UI 线程：关闭按钮放在卡片左上还是右上（#4）；「不显示」时不画（#18）。</summary>
     public CloseButtonPlacement CloseButtonPlacement { get; set; } = CloseButtonPlacement.Left;
 
     /// <summary>卡片圆角（物理像素，取到半像素，图按它缓存）。</summary>
@@ -150,7 +150,7 @@ internal sealed unsafe class WindowDecor
         var slots = _slots;
         if (index >= 0 && page >= 0 && page < slots.Length && index < slots[page].Length && slots[page][index] is { } e)
         {
-            // 悬停框与关闭按钮第一次用到时才建
+            // 悬停框与关闭按钮第一次用到时才建（关闭按钮选了「不显示」就不建）
             var backend = _res.Backend;
             double ringRadius = RingRadiusPx(e);
             if (e.Ring is not null && e.RingRadius != ringRadius)
@@ -163,7 +163,7 @@ internal sealed unsafe class WindowDecor
                 e.Ring = NineSlice.Create(backend, _branch.Root, ring);
                 e.RingRadius = ringRadius;
             }
-            if (e.Close == 0)
+            if (e.Close == 0 && CloseButtonPlacement != CloseButtonPlacement.Hidden)
             {
                 nint surface = _res.CloseButtonSurface((int)Math.Round(CloseButton.DiameterDip * Dpi));
                 if (surface != 0 && backend.CreateDecorVisual(_branch.Root, surface, out nint close) >= 0) e.Close = close;
@@ -240,8 +240,10 @@ internal sealed unsafe class WindowDecor
                 e.Ring?.Place(r.Inflate(ringOut, ringOut), hover);
                 if (e.Close != 0)
                 {
-                    var b = CloseButton.Rect(r, dpi, CloseButtonPlacement);
-                    SetVisual(e.Close, b.Left, b.Top, hover, ref e.CloseHidden);
+                    // 改成「不显示」之前建好的按钮也藏起来（#18）
+                    var placement = CloseButtonPlacement;
+                    var b = CloseButton.Rect(r, dpi, placement);
+                    SetVisual(e.Close, b.Left, b.Top, placement == CloseButtonPlacement.Hidden ? 0 : hover, ref e.CloseHidden);
                 }
             }
         }

@@ -10,8 +10,8 @@ namespace GlideShell.Platform.Overview;
 internal interface IThumbnailLayer
 {
     /// <summary>
-    /// 渲染线程：按本帧的窗口矩形（屏幕坐标）、窗口不透明度、「活动阴影」权重（<see cref="WindowShadow.ActiveWeight"/>）
-    /// 与壁纸不透明度更新。返回第一个失败的 HRESULT（0 = 全部成功）。
+    /// 渲染线程：按本帧的窗口矩形（屏幕坐标）、窗口不透明度、「活动阴影」权重（<see cref="WindowShadow.ActiveWeight"/>；
+    /// <see cref="WindowShadow.None"/> = 不画阴影）与壁纸不透明度更新。返回第一个失败的 HRESULT（0 = 全部成功）。
     /// </summary>
     int Apply(ReadOnlySpan<RectD> sceneRects, ReadOnlySpan<double> sceneOpacity, ReadOnlySpan<double> sceneActive, double wallpaperOpacity);
 
@@ -681,9 +681,11 @@ internal sealed unsafe partial class SharedThumbnailLayer : IThumbnailLayer
                 }
 
                 // 阴影图覆盖窗口四周 MarginPx，按 Downscale 缩小存储：缩放 = 窗口缩放 × Downscale，左上角再往外挪 MarginPx
-                double active = e.SceneIndex < sceneActive.Length ? Math.Clamp(sceneActive[e.SceneIndex], 0, 1) : 0;
-                ApplyShadow(e.Inactive, opacity * (1 - active));
-                ApplyShadow(e.Active, opacity * active);
+                // 权重为 WindowShadow.None（总览里关掉、正在淡出的窗口）：不画阴影，否则缩略图空了以后垫在下面的阴影图会露出来（#20）
+                double weight = e.SceneIndex < sceneActive.Length ? sceneActive[e.SceneIndex] : 0;
+                double shadow = weight < 0 ? 0 : opacity, active = Math.Clamp(weight, 0, 1);
+                ApplyShadow(e.Inactive, shadow * (1 - active));
+                ApplyShadow(e.Active, shadow * active);
 
                 void ApplyShadow(Shadow s, double alpha)
                 {

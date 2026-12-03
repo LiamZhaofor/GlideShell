@@ -223,7 +223,7 @@ public class OverviewControllerTests
 
         OverviewController.WindowRects(scene, new OverviewFrame(1, 0, 0, TransitionPhase.Resting, true, null), rects, opacity);
         Assert.Equal(scene.Slots[1].Tile, rects[1]);
-        Assert.Equal(1, scene.HitTest(rects[1].CenterX, rects[1].CenterY, 1));
+        Assert.Equal(1, scene.HitTest(rects[1].CenterX, rects[1].CenterY, 1, 0, 1));
     }
 
     [Fact]

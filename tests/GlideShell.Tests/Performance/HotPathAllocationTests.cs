@@ -133,6 +133,54 @@ public class HotPathAllocationTests
     }
 
     [Fact]
+    public void Render_sampling_does_not_allocate_while_closed_windows_fade_out()
+    {
+        var overviewConfig = new OverviewConfig();
+        var windows = Enumerable.Range(0, 8)
+            .Select(i => new OverviewWindow(i + 1, $"W{i}", new RectD(100 * i, 50 * i, 900, 700), false, i == 0, 0, "p"))
+            .ToList();
+        var rects = new RectD[windows.Count];
+        var opacity = new double[windows.Count];
+        var active = new double[windows.Count];
+        int fading = 0;
+
+        long Session()
+        {
+            var overview = new OverviewController(new NoopOverviewHost(), () => overviewConfig);
+            overview.SetScene(OverviewScene.Build(windows, [new OverviewArea(new RectD(0, 0, 2560, 1528), 1.5)]));
+            overview.Open(0);
+            overview.OnShown(0);
+            long t = 2_000_000;
+            overview.Sample(t);
+            // 连着关三个窗口（UI 线程，允许分配）：三个同时在原位淡出，其余补位
+            for (int k = 1; k <= 3; k++) Assert.True(overview.RemoveWindow(k, t + k * 20_000).Removed);
+            t += 60_000;
+
+            void Frame(long us)
+            {
+                var frame = overview.Sample(us);
+                var scene = overview.Scene;
+                OverviewController.WindowRects(scene, frame, rects, opacity);
+                OverviewController.ActiveShadowWeights(scene, frame, active);
+                if (active[0] == WindowShadow.None) fading++;
+            }
+
+            for (int i = 0; i < 10; i++) Frame(t + i * 6_000);
+            fading = 0;
+            return AllocatedDuring(() =>
+            {
+                for (int i = 10; i < 200; i++) Frame(t + i * 6_000); // 165Hz 下约 1.2 秒：淡出、补位全程，直到落定之后
+            });
+        }
+
+        Session(); // JIT
+        long allocated = Session();
+
+        Assert.Equal(0, allocated);
+        Assert.InRange(fading, 10, 189); // 测的这段里既画了淡出（窗口 1 还没淡出完），也走到了落定之后
+    }
+
+    [Fact]
     public void Render_sampling_does_not_allocate_while_reordering_desktops()
     {
         var overviewConfig = new OverviewConfig();

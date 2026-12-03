@@ -516,7 +516,7 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
     /// <summary>当前显示的关闭按钮（屏幕坐标，没有为 null）。</summary>
     public RectD? CloseButtonRect => _closeButton;
 
-    /// <summary>关闭按钮放在左上还是右上（#4）；不显示时宿主不调用 <see cref="SetCloseButton"/>。</summary>
+    /// <summary>关闭按钮放在左上还是右上（#4），或不显示（#18：装饰层也不画，<see cref="SetCloseButton"/> 按 null 处理）。</summary>
     public CloseButtonPlacement CloseButtonPlacement
     {
         get => _closePlacement;
@@ -535,7 +535,7 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
     /// </summary>
     public void SetCloseButton(RectD? tile)
     {
-        var button = tile is { } t ? CloseButton.Rect(t, Monitor.DpiScale, _closePlacement) : (RectD?)null;
+        var button = tile is { } t && _closePlacement != CloseButtonPlacement.Hidden ? CloseButton.Rect(t, Monitor.DpiScale, _closePlacement) : (RectD?)null;
         if (button == _closeButton) return;
         _closeButton = button;
         if (_dragRoot is not null && _shared is not null && _layer is SharedThumbnailLayer && !DecorActive)

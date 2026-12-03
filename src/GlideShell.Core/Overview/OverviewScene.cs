@@ -39,6 +39,7 @@ public sealed class OverviewScene
     private readonly RectD?[]? _from; // 重排前的平铺位（收起时的坐标）；新加入的窗口为 null
     private readonly bool[] _excluded; // 应用窗口视图里其他程序的窗口
     private readonly bool[]? _entering; // 从应用窗口视图回到总览时新出现的窗口（随重排淡入）
+    private readonly double _fadeFrom; // 重排进度 0 时淡入淡出已经走到的地方（见 FadeAt）
 
     /// <param name="MinimizedShelf">最小化的窗口单独排在底部一排（应用窗口视图，macOS App Exposé 的样子）。</param>
     private sealed record Context(IReadOnlyList<OverviewArea> Areas, bool PrimaryOnly, int PrimaryIndex, LayoutOptions? Options, bool GroupByApp,
@@ -48,9 +49,10 @@ public sealed class OverviewScene
     public const double ShelfFraction = 0.2;
 
     private OverviewScene(IReadOnlyList<OverviewWindow> windows, LayoutSlot[] slots, DesktopBarGeometry?[] bars, Context context, bool[] removed, RectD?[]? from,
-        bool[] excluded, bool[]? entering = null)
+        bool[] excluded, bool[]? entering = null, double fadeFrom = 0)
     {
         _entering = entering;
+        _fadeFrom = fadeFrom;
         Windows = windows;
         Slots = slots;
         _bars = bars;
@@ -137,8 +139,10 @@ public sealed class OverviewScene
     /// <paramref name="minimizedShelf"/>：同一块屏上既有普通窗口又有最小化窗口时，最小化的缩小排在底部一排（之后补位也按这个规则）。
     /// <paramref name="animate"/>：总览已经展开、从当前平铺直接换成应用窗口视图——选中的窗口从现在的平铺位重排过去，
     /// 其余窗口在现在的平铺位淡出（都按重排进度，见 <see cref="RelayoutFrom"/>）。
+    /// <paramref name="relayoutAt"/>：本场景此刻的重排进度（还在补位时 &lt; 1），「现在的平铺位」按它取，换过去时不跳。
     /// </summary>
-    public OverviewScene Focus(Func<OverviewWindow, bool> include, IReadOnlyList<OverviewArea> areas, bool minimizedShelf = false, bool animate = false)
+    public OverviewScene Focus(Func<OverviewWindow, bool> include, IReadOnlyList<OverviewArea> areas, bool minimizedShelf = false, bool animate = false,
+        double relayoutAt = 1)
     {
         var excluded = Windows.Select(w => !include(w)).ToArray();
         var windows = Windows.ToArray();
@@ -154,7 +158,7 @@ public sealed class OverviewScene
         }
         var context = _context with { Areas = areas, MinimizedShelf = minimizedShelf };
         var hidden = _removed.Zip(excluded, (r, e) => r || e).ToArray();
-        var from = animate ? Enumerable.Range(0, Count).Select(i => IsPresent(i) ? (RectD?)Tile(i, 0) : null).ToArray() : null;
+        var from = animate ? Enumerable.Range(0, Count).Select(i => IsPresent(i) ? (RectD?)Tile(i, 0, relayoutAt) : null).ToArray() : null;
         var (slots, bars) = Arrange(windows, hidden, context, [.. Slots], new DesktopBarGeometry?[Count]);
         return new OverviewScene(windows, slots, bars, context, (bool[])_removed.Clone(), from, excluded);
     }
@@ -169,35 +173,67 @@ public sealed class OverviewScene
         return _bars[index] is { } bar ? bar.MapContent(tile, expansion) : tile;
     }
 
-    /// <summary>从应用窗口视图回到总览时新出现的窗口（其他程序的窗口）：随重排进度在平铺位淡入。</summary>
+    /// <summary>从应用窗口视图回到总览时新出现的窗口（其他程序的窗口）：随重排进度在平铺位淡入（<see cref="FadeAt"/>）。</summary>
     public bool IsEntering(int index) => _entering?[index] == true;
+
+    /// <summary>
+    /// 重排进度 <paramref name="relayout"/> 时淡入淡出走到了哪里（0 ~ 1）：正在进来的窗口（<see cref="IsEntering"/>）淡入，
+    /// 换进应用窗口视图时其他程序的窗口在平铺位淡出（<see cref="RelayoutFrom"/>）。一般就是重排进度；
+    /// 淡入淡出途中又移走了一个窗口（<see cref="Without"/>）时补位从 0 重新走，淡入淡出则从移走那一刻走到的地方接着走，不跳回去。
+    /// </summary>
+    public double FadeAt(double relayout) => relayout >= 1 ? 1 : _fadeFrom + (1 - _fadeFrom) * Math.Clamp(relayout, 0, 1);
 
     /// <summary>
     /// 从应用窗口视图 <paramref name="app"/>（由本场景 <see cref="Focus"/> 而来）回到本场景：应用窗口视图里的窗口从那里的平铺位重排回来，
     /// 其他程序的窗口在自己的平铺位淡入（<see cref="IsEntering"/>）。应用窗口视图里关掉的窗口仍标成移走，其余窗口重新排版。
+    /// <paramref name="relayoutAt"/>：<paramref name="app"/> 此刻的重排进度（还在补位时 &lt; 1），从那时画面上的位置重排回来。
     /// </summary>
-    public OverviewScene ReturnFrom(OverviewScene app)
+    public OverviewScene ReturnFrom(OverviewScene app, double relayoutAt = 1)
     {
         if (app.Count != Count) return this;
         var removed = _removed.Zip(app._removed, (a, b) => a || b).ToArray();
-        var from = Enumerable.Range(0, Count).Select(i => app.IsPresent(i) ? (RectD?)app.Tile(i, 0) : null).ToArray();
+        var from = Enumerable.Range(0, Count).Select(i => app.IsPresent(i) ? (RectD?)app.Tile(i, 0, relayoutAt) : null).ToArray();
         var entering = Enumerable.Range(0, Count).Select(i => !removed[i] && !_excluded[i] && !app.IsPresent(i)).ToArray();
         var (slots, bars) = Arrange(Windows, removed.Zip(_excluded, (r, e) => r || e).ToArray(), _context, [.. Slots], [.. _bars]);
         return new OverviewScene(Windows, slots, bars, _context, removed, from, _excluded, entering);
     }
 
-    /// <summary>重排前的平铺位（没有在重排、或是新加入的窗口为 null）。</summary>
+    /// <summary>
+    /// 重排前的平铺位（没有在重排、或是新加入的窗口为 null）。应用窗口视图里其他程序的窗口：从总览直接换过来、还在那里的平铺位淡出时才有，
+    /// 淡出完了就是 null（之后再补位，它们也不会在那里重新显出来）。
+    /// </summary>
     public RectD? RelayoutFrom(int index) => _from?[index];
 
     /// <summary>
-    /// 鼠标点在哪个窗口下方的标题行上（只算平铺在总览里的窗口；没有返回 -1）。总览里点标题行 = 只看这个程序的窗口。
+    /// 鼠标点在哪个窗口下方的标题行上（只算点得中的窗口，见 <see cref="HitTest"/>；没有返回 -1）。总览里点标题行 = 只看这个程序的窗口。
+    /// 标题行贴着窗口下边、跟着窗口走：<paramref name="relayout"/> &lt; 1（补位途中）按窗口此刻画在哪里算，1 = 新位置。
     /// </summary>
-    public int LabelHitTest(double x, double y)
+    public int LabelHitTest(double x, double y, double relayout)
     {
         for (int i = 0; i < Count; i++)
-            if (IsPresent(i) && Slots[i].Label.Contains(x, y)) return i;
+            if (Hittable(i, relayout) && LabelAt(i, relayout).Contains(x, y)) return i;
         return -1;
     }
+
+    /// <summary>
+    /// 点不点得中第 <paramref name="index"/> 个窗口：平铺在总览里的才算；补位途中正在进来的窗口还要淡入到一半以上
+    /// （<see cref="OverviewVisuals.EnteringOpacity"/>，标题行的不透明度跟着窗口走，一并按它）。
+    /// </summary>
+    private bool Hittable(int index, double relayout) =>
+        IsPresent(index) && !(relayout < 1 && IsEntering(index) && OverviewVisuals.EnteringOpacity(FadeAt(relayout)) < 0.5);
+
+    /// <summary>第 <paramref name="index"/> 个窗口的标题行在重排进度 <paramref name="relayout"/> 时的位置（桌面条收起时）：与窗口的相对位置不变，宽度随窗口。</summary>
+    private RectD LabelAt(int index, double relayout)
+    {
+        var (tile, label) = Slots[index];
+        if (relayout >= 1) return label;
+        var shown = AsDrawn(index, RawTile(index, relayout), relayout);
+        return new RectD(shown.X + (label.X - tile.X), shown.Bottom + (label.Y - tile.Bottom), shown.Width + (label.Width - tile.Width), label.Height);
+    }
+
+    /// <summary>补位途中正在进来的窗口画得略小（<see cref="OverviewVisuals.EnteringRect"/>），其余窗口原样。</summary>
+    private RectD AsDrawn(int index, RectD rect, double relayout) =>
+        relayout < 1 && IsEntering(index) ? OverviewVisuals.EnteringRect(rect, FadeAt(relayout)) : rect;
 
     private RectD RawTile(int index, double relayout)
     {
@@ -206,10 +242,13 @@ public sealed class OverviewScene
     }
 
     /// <summary>
-    /// 移走第 <paramref name="index"/> 个窗口（拖到了别的桌面）：其余窗口重新排版，从重排进度 <paramref name="relayoutAt"/>
+    /// 移走第 <paramref name="index"/> 个窗口（拖到了别的桌面、关掉了）：其余窗口重新排版，从重排进度 <paramref name="relayoutAt"/>
     /// 时的位置过渡过去。移走的是前台窗口时，前台标记交给剩下最上层的非最小化窗口（活动阴影跟着它）。
+    /// 淡入淡出还没走完（刚从应用窗口视图回来、或刚换进去）：正在进来的窗口接着淡入，其他程序的窗口接着在原处淡出，都从此刻走到的地方接着走（<see cref="FadeAt"/>）；
+    /// 已经淡出了的其他程序的窗口不再在平铺位上显出来。
+    /// <paramref name="animate"/> = false：这一页不在屏幕上，直接排到新位置（不记旧位置）。
     /// </summary>
-    public OverviewScene Without(int index, double relayoutAt = 1)
+    public OverviewScene Without(int index, double relayoutAt = 1, bool animate = true)
     {
         if (index < 0 || index >= Count || _removed[index]) return this;
         var removed = (bool[])_removed.Clone();
@@ -225,9 +264,28 @@ public sealed class OverviewScene
                     break;
                 }
         }
-        var from = Enumerable.Range(0, Count).Select(i => (RectD?)RawTile(i, relayoutAt)).ToArray();
+        double fade = FadeAt(relayoutAt);
+        bool fading = animate && fade < 1;
+        // 其他程序的窗口（排除的）只在还在淡出时留着淡出的起点；淡出完了还留着的话，补位从 0 重新走时它会在平铺位上闪一下
+        var from = animate
+            ? Enumerable.Range(0, Count).Select(i => !_excluded[i] ? RawTile(i, relayoutAt) : fading && !_removed[i] ? _from?[i] : null).ToArray()
+            : null;
+        bool[]? entering = fading && _entering is { } wasEntering ? [.. wasEntering] : null;
+        if (entering is not null) entering[index] = false;
         var (slots, bars) = Arrange(windows, removed.Zip(_excluded, (r, e) => r || e).ToArray(), _context, [.. Slots], [.. _bars]);
-        return new OverviewScene(windows, slots, bars, _context, removed, from, _excluded);
+        return new OverviewScene(windows, slots, bars, _context, removed, from, _excluded, entering, fading ? fade : 0);
+    }
+
+    /// <summary>
+    /// 只把第 <paramref name="index"/> 个窗口标成移走，其余一概不变（不重新排版）。应用窗口视图里关掉了其他程序的窗口（排除的，本来就看不见）时用：
+    /// 回到总览（<see cref="ReturnFrom"/>）时它不再淡入一个空缩略图。
+    /// </summary>
+    public OverviewScene MarkRemoved(int index)
+    {
+        if (index < 0 || index >= Count || _removed[index]) return this;
+        var removed = (bool[])_removed.Clone();
+        removed[index] = true;
+        return new OverviewScene(Windows, [.. Slots], _bars, _context, removed, _from, _excluded, _entering, _fadeFrom);
     }
 
     /// <summary>加入一个窗口（从别的桌面拖过来），排在最后（下标 = 原来的 <see cref="Count"/>）；其余窗口重新排版。</summary>
@@ -391,11 +449,20 @@ public sealed class OverviewScene
         return [.. order];
     }
 
-    /// <summary>某进度（与桌面条展开程度）下鼠标点中的窗口（从最上层往下找），没有返回 -1。</summary>
-    public int HitTest(double x, double y, double progress, double barExpansion = 0)
+    /// <summary>
+    /// 某进度（与桌面条展开程度、重排进度）下鼠标点中的窗口（从最上层往下找），没有返回 -1。
+    /// <paramref name="relayout"/> &lt; 1（补位途中）：按窗口此刻画在哪里算，同 <see cref="OverviewController.WindowRects"/>，
+    /// 还在淡入、看不清的窗口不算（<see cref="OverviewVisuals.EnteringOpacity"/> 不到一半）；
+    /// 1 = 新位置（悬停用它：指针不动时，补位落定那一刻选中的就是指针下那个窗口）。
+    /// </summary>
+    public int HitTest(double x, double y, double progress, double barExpansion, double relayout)
     {
         for (int i = 0; i < Windows.Count; i++)
-            if (IsPresent(i) && OverviewVisuals.SceneWindow(Windows[i], Tile(i, barExpansion), progress, emphasized: false).Rect.Contains(x, y)) return i;
+        {
+            if (!Hittable(i, relayout)) continue;
+            var rect = OverviewVisuals.SceneWindow(Windows[i], Tile(i, barExpansion, relayout), progress, emphasized: false).Rect;
+            if (AsDrawn(i, rect, relayout).Contains(x, y)) return i;
+        }
         return -1;
     }
 }

@@ -38,6 +38,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     private bool _prepared;
     private bool _shown;
     private volatile bool _labelsShown;
+    private volatile bool _cardsClickable; // 渲染线程决定：能不能中键 / 右键点卡片关窗（OverviewFrame.CardsClickable，补位途中也能）
     private long? _hoveredId;
     private long _sessionStartUs;
     private volatile bool _applyErrorLogged;
@@ -73,7 +74,8 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     // 拖动窗口（UI 线程）
     private OverlayWindow? _press; // 按下时所在的覆盖层（null = 没按着）
     private double _pressX, _pressY;
-    private long? _pressWindow; // 按在了哪个窗口上（按在桌面条上为 null）
+    private long? _pressCard, _pressLabel; // 按下那一刻点中的卡片 / 标题行（窗口 id，见 OverviewController.ClickTargetAt）：松开时点的就是它
+    private long? _pressWindow; // 按在了哪个窗口上、能拖它（按在桌面条上为 null）
     private int _pressDesktop = -1; // 按在了哪个桌面缩略图上（-1 = 没有）
     private bool _dragging;
     private bool _draggingDesktop;
@@ -81,6 +83,8 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     private long _dragWindow;
     private Task<Guid?>? _dropMove; // 已放到别的桌面：移动窗口（新建桌面时先建）的任务，结果是目标桌面
     private readonly HashSet<long> _moved = []; // 本次会话移到别的桌面的窗口
+    private readonly HashSet<long> _closed = []; // 本次会话在总览里点关的窗口
+    private nint _lastForeground; // UI 线程：上一个前台窗口（前台监视器报的，不含本进程的窗口）
     private bool _renderDragging; // 渲染线程：上一帧有拖动 / 放下中的窗口
 
     // 后台程序栏（UI 线程）
@@ -175,6 +179,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     public void Show() => _ui.Post(() =>
     {
         if (_standalone is not null) CloseStandalone(); // 单独搜索开着时三指上滑：收起搜索，进总览
+        _lastForeground = User32.GetForegroundWindow(); // 覆盖层不抢焦点：总览开着时前台还是用户原来的窗口
         if (!_prepared) PrepareScene();
         if (Controller.Mode == OverviewMode.App) FocusApp();
         else if (Controller.Mode == OverviewMode.Desktop) FocusDesktop();
@@ -392,9 +397,12 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     /// 任务栏露在外面：总览展开时用户点了任务栏——托盘溢出区、开始菜单、通知中心这些外壳弹出层成了前台，
     /// 或者指针在覆盖层外（任务栏上）时别的窗口成了前台（点了任务栏按钮）——就收起总览，让它们露出来
     /// （点的是总览里的窗口就收起到它）。翻页切桌面引起的前台变化指针在覆盖层上，不受影响。
+    /// 在总览里关掉的正是前台窗口时，系统会把前台交给别的窗口（关掉资源管理器窗口时常交给任务栏）：那不是用户的操作，不收起（#19）。
     /// </summary>
     public unsafe void OnForegroundChanged(nint hwnd)
     {
+        nint previous = _lastForeground;
+        _lastForeground = hwnd;
         if (_standalone is { } search && hwnd != search.Handle)
         {
             // 单独的搜索窗开着时切到了别的窗口（Alt+Tab、点了任务栏）：收起
@@ -411,6 +419,11 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         double px = p.X, py = p.Y;
         bool outside = got && !_overlays.Any(o => o.Monitor.WorkArea.Contains(px, py));
         if (!shell && !outside) return;
+        if (previous != hwnd && _closed.Contains(previous))
+        {
+            Log.Info($"总览：关掉前台窗口后 {WindowCatalog.ClassName(hwnd)} 成了前台，不收起");
+            return;
+        }
         long? focus = !shell && Controller.Scene.IndexOf(hwnd) >= 0 ? hwnd : null;
         Log.Info($"总览：任务栏上的操作让 {WindowCatalog.ClassName(hwnd)} 成了前台，收起");
         Controller.Close(focus, HostClock.NowUs());
@@ -574,8 +587,11 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         var w = scene.Windows[index];
         string app = w.ProcessName;
         var areas = _overlays.Select(o => new OverviewArea(o.Monitor.WorkArea, o.Monitor.DpiScale)).ToList();
-        var focused = scene.Focus(x => app.Length > 0 ? x.ProcessName == app : x.Id == w.Id, areas, minimizedShelf: true, animate: true);
-        if (!Controller.FocusApp(focused, HostClock.NowUs())) return false;
+        long now = HostClock.NowUs();
+        // 关掉的窗口还在淡出、其余窗口还在补位时也能换：从此刻画面上的位置重排过去
+        var focused = scene.Focus(x => app.Length > 0 ? x.ProcessName == app : x.Id == w.Id, areas, minimizedShelf: true, animate: true,
+            relayoutAt: Controller.RelayoutAt(now));
+        if (!Controller.FocusApp(focused, now)) return false;
         _allScene = scene;
         _pageBuffers = null;
         _barState = DesktopState.Empty;
@@ -601,8 +617,9 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     private bool SwitchToAll(OverviewScene app)
     {
         if (_allScene is not { } all || all.Count != app.Count) return false;
-        var scene = all.ReturnFrom(app);
-        if (!Controller.UnfocusApp(scene, HostClock.NowUs())) return false;
+        long now = HostClock.NowUs();
+        var scene = all.ReturnFrom(app, Controller.RelayoutAt(now));
+        if (!Controller.UnfocusApp(scene, now)) return false;
         _allScene = null;
         _hoveredId = null;
         foreach (var o in _overlays) o.ReplaceScene(-1, scene);
@@ -838,6 +855,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         _barLaidOut = false;
         _pageBuffers = null;
         _moved.Clear();
+        _closed.Clear();
         _dropMove = null;
         _removeOnSwitch = null;
         _dragging = false;
@@ -896,7 +914,9 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
                 _press = overlay;
                 _pressX = x;
                 _pressY = y;
-                _pressWindow = PressedWindow(overlay, x, y);
+                long pressUs = HostClock.NowUs();
+                (_pressCard, _pressLabel) = Controller.ClickTargetAt(x, y, pressUs);
+                _pressWindow = PressedWindow(overlay, x, y, pressUs, _pressCard);
                 _pressDesktop = PressedDesktop(overlay, x, y);
                 break;
             case OverlayMouse.Move:
@@ -920,8 +940,9 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
             case OverlayMouse.Up:
                 if (_dragging) Drop(OverlayAt(overlay, x, y), x, y);
                 else if (_draggingDesktop) DropDesktop(OverlayAt(overlay, x, y), x, y);
-                else if (_press is { } pressed) OnClick(pressed, _pressX, _pressY);
+                else if (_press is { } pressed) OnClick(pressed, _pressX, _pressY, _pressCard, _pressLabel);
                 _press = null;
+                _pressCard = _pressLabel = null;
                 _pressWindow = null;
                 _pressDesktop = -1;
                 break;
@@ -960,6 +981,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
             }
         }
         _press = null;
+        _pressCard = _pressLabel = null;
         _pressWindow = null;
         _pressDesktop = -1;
     }
@@ -1047,30 +1069,29 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         if (Controller.FinishSettledDesktopMove() || _barRefreshPending) RefreshBar();
     });
 
-    /// <summary>按下处的窗口（只有能把窗口移到别的桌面时才算，按在桌面条上不算）。</summary>
     /// <summary>
-    /// 指针下的窗口卡片（中键 / 右键点窗口用，#4）：展开落定、没在翻页、桌面条收起、不在后台程序栏上时才算。
+    /// 指针下的窗口卡片（中键 / 右键点窗口用，#4）：展开落定、没在翻页、桌面条收起、不在后台程序栏上时才算（<see cref="OverviewFrame.CardsClickable"/>）。
+    /// 补位途中也算（例如刚关掉一个、其余窗口还在移过去时接着关下一个）：按卡片画在哪里命中，指针下的窗口刚换过的不算（<see cref="OverviewController.WindowToCloseAt"/>）。
     /// </summary>
     private long? WindowAt(OverlayWindow overlay, double x, double y)
     {
-        if (!_labelsShown || Controller.Mode is not (OverviewMode.All or OverviewMode.App)) return null;
+        if (!_cardsClickable || Controller.Mode is not (OverviewMode.All or OverviewMode.App)) return null;
         if (overlay.Dock is { } dock && dock.Contains(x, y)) return null;
         long now = HostClock.NowUs();
         if (overlay.Bar is { } bar && bar.Contains(x, y, Controller.BarExpansionAt(now))) return null;
-        var scene = Controller.Scene;
-        int index = scene.HitTest(x, y, Controller.ProgressAt(now), Controller.BarExpansionAt(now));
-        return index >= 0 && scene.IsPresent(index) ? scene.Windows[index].Id : null;
+        return Controller.WindowToCloseAt(x, y, now);
     }
 
-    private long? PressedWindow(OverlayWindow overlay, double x, double y)
+    /// <summary>
+    /// 在 <paramref name="hostUs"/> 按下处能拖的窗口：就是按下时点中的卡片 <paramref name="card"/>（<see cref="OverviewController.ClickTargetAt"/>，
+    /// 补位途中按卡片那一刻画在哪里；拖动也从那里拖起，见 <see cref="OverviewController.BeginDrag"/>），
+    /// 只有能把窗口移到别的桌面时才算，按在桌面条、关闭按钮上不算。
+    /// </summary>
+    private long? PressedWindow(OverlayWindow overlay, double x, double y, long hostUs, long? card)
     {
-        if (_desktops is not { CanMoveWindows: true } || overlay.Bar is not { } bar || _barState.Count == 0) return null; // 只剩一个桌面也能拖到「+」上
+        if (card is null || _desktops is not { CanMoveWindows: true } || overlay.Bar is not { } bar || _barState.Count == 0) return null; // 只剩一个桌面也能拖到「+」上
         if (overlay.CloseButtonRect is { } close && CloseButton.Hit(close, x, y)) return null; // 按在关闭按钮上：不拖
-        long now = HostClock.NowUs();
-        if (bar.Contains(x, y, Controller.BarExpansionAt(now))) return null;
-        var scene = Controller.Scene;
-        int index = scene.HitTest(x, y, Controller.ProgressAt(now), Controller.BarExpansionAt(now));
-        return index >= 0 ? scene.Windows[index].Id : null;
+        return bar.Contains(x, y, Controller.BarExpansionAt(hostUs)) ? null : card;
     }
 
     private bool BeginDrag(OverlayWindow overlay, long id, double x, double y)
@@ -1260,14 +1281,21 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         }
         var scene = Controller.Scene;
         long hitUs = HostClock.NowUs();
-        int index = scene.HitTest(x, y, Controller.ProgressAt(hitUs), Controller.BarExpansionAt(hitUs));
-        overlay.LabelHovered = index < 0 && Controller.IsSettledOpen && Controller.Mode is OverviewMode.All or OverviewMode.App && scene.LabelHitTest(x, y) >= 0;
+        // 悬停有意按新位置算（relayout = 1，补位途中也是）：悬停框、关闭按钮落定后才画，而指针不动就不会再来这里——落定那一刻选中的得是指针下那个窗口
+        int index = scene.HitTest(x, y, Controller.ProgressAt(hitUs), Controller.BarExpansionAt(hitUs), relayout: 1);
+        overlay.LabelHovered = index < 0 && Controller.IsSettledOpen && Controller.Mode is OverviewMode.All or OverviewMode.App &&
+            scene.LabelHitTest(x, y, relayout: 1) >= 0;
         long? id = index >= 0 ? scene.Windows[index].Id : null;
         if (id == _hoveredId) return;
         Select(index);
     }
 
-    private void OnClick(OverlayWindow overlay, double x, double y)
+    /// <summary>
+    /// 左键点击（没拖动就松开）：(<paramref name="x"/>, <paramref name="y"/>) 是按下处；<paramref name="card"/> / <paramref name="label"/> 是按下那一刻
+    /// 点中的卡片 / 标题行（<see cref="OverviewController.ClickTargetAt"/>，与按下时认的拖动目标一致）：补位途中卡片在动，
+    /// 按住期间还可能有窗口被移走、其余窗口重新补位，松开时再按位置找可能找到别的窗口或空处。
+    /// </summary>
+    private void OnClick(OverlayWindow overlay, double x, double y, long? card, long? label)
     {
         if (overlay.Dock is { } dock && dock.Contains(x, y))
         {
@@ -1302,23 +1330,33 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
             return;
         }
         var scene = Controller.Scene;
-        // 点窗口下面的标题行（程序图标 + 标题）：总览里换成只看这个程序窗口的应用窗口视图，应用窗口视图里换回总览（都不收起）
-        if (scene.LabelHitTest(x, y) is >= 0 and var label &&
-            (Controller.Mode == OverviewMode.All ? SwitchToApp(scene, label) : Controller.Mode == OverviewMode.App && SwitchToAll(scene))) return;
-        long hitUs = HostClock.NowUs();
-        int index = scene.HitTest(x, y, Controller.ProgressAt(hitUs), Controller.BarExpansionAt(hitUs));
-        long? id = index >= 0 ? scene.Windows[index].Id : null;
-        if (id is { } chosen) RaiseForDismiss(chosen);
-        Controller.Close(id, HostClock.NowUs());
+        if (card is { } chosen)
+        {
+            // 按住期间它被关掉 / 移到了别的桌面：什么也不做（不当成点了空处、把总览收起）
+            int index = scene.IndexOf(chosen);
+            if (index < 0 || !scene.IsPresent(index)) return;
+            RaiseForDismiss(chosen);
+            Controller.Close(chosen, HostClock.NowUs());
+            return;
+        }
+        if (label is { } owner)
+        {
+            // 点窗口下面的标题行（程序图标 + 标题）：总览里换成只看这个程序窗口的应用窗口视图，应用窗口视图里换回总览（都不收起）
+            int index = scene.IndexOf(owner);
+            if (index < 0 || !scene.IsPresent(index)) return;
+            if (Controller.Mode == OverviewMode.All ? SwitchToApp(scene, index) : Controller.Mode == OverviewMode.App && SwitchToAll(scene)) return;
+        }
+        Controller.Close(null, HostClock.NowUs());
     }
 
     /// <summary>
-    /// 关闭按钮：像点窗口自己的「×」一样发 SC_CLOSE，然后每 50ms 看一次：窗口没了（或隐藏了）就在总览里移走它、其余窗口补位；
-    /// 弹出了确认框（例如「是否保存」），或 1.5 秒后还在，就收起总览并把它切到前台，让用户看到它在问什么。
+    /// 关闭按钮：像点窗口自己的「×」一样发 SC_CLOSE，然后每 50ms 看一次：窗口没了（或隐藏了）就在总览里移走它、其余窗口补位
+    /// （别的桌面那几页里有它也一并移走；正在拖动、翻页时等停下再移），这一页一个窗口都不剩了就收起总览；弹出了确认框（例如「是否保存」），或 1.5 秒后还在，就收起总览并把它切到前台，让用户看到它在问什么。
     /// </summary>
     private void CloseWindow(long id)
     {
         nint hwnd = (nint)id;
+        _closed.Add(id); // 它是前台窗口的话，关掉后前台会换走：见 OnForegroundChanged
         User32.PostMessageW(hwnd, 0x0112 /* WM_SYSCOMMAND */, 0xF060 /* SC_CLOSE */, 0);
         Log.Info($"总览：关闭窗口 0x{id:X}");
         Select(-1);
@@ -1331,9 +1369,23 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         nint hwnd = (nint)id;
         if (!User32.IsWindow(hwnd) || !User32.IsWindowVisible(hwnd))
         {
-            if (Controller.RemoveWindow(id, HostClock.NowUs()) is { } after)
-                foreach (var o in _overlays) o.ReplaceScene(Controller.Page, after);
+            var removal = Controller.RemoveWindow(id, HostClock.NowUs());
+            if (removal.Retry)
+            {
+                // 正在拖动或放下别的窗口、或者正在翻页：等一会儿再移走它，不然它会空着留在总览里
+                WatchClose(id, deadline);
+                return;
+            }
+            if (removal.Pages is { } pages)
+                foreach (var (page, after) in pages)
+                    foreach (var o in _overlays) o.ReplaceScene(page, after);
             if (Controller.Mode == OverviewMode.All && _barState.Count > 0) RefreshBarThumbnails();
+            if (removal.Current is { PresentCount: 0 } && Controller.IsSettledOpen)
+            {
+                // 这一页（应用窗口视图里是这个程序）的窗口都关完了：收起，不留一个空的总览（#21）
+                Log.Info("总览：窗口都关完了，收起");
+                Controller.Close(null, HostClock.NowUs());
+            }
             return;
         }
         nint popup = User32.GetWindow(hwnd, 6 /* GW_ENABLEDPOPUP */);
@@ -1940,7 +1992,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         RectD? closeTile = placement != CloseButtonPlacement.Hidden && _labelsShown && hovered >= 0 && scene.IsPresent(hovered) ? scene.Tile(hovered, 0) : null;
         foreach (var o in _overlays)
         {
-            o.CloseButtonPlacement = placement == CloseButtonPlacement.Right ? CloseButtonPlacement.Right : CloseButtonPlacement.Left;
+            o.CloseButtonPlacement = placement; // 「不显示」也原样传下去：装饰层的「×」悬停时自己画，要它知道不画（#18）
             o.SetDecorations(_labelsShown, hovered);
             o.SetBarDecorations(_barShown, _barExpanded, _barHovered);
             o.SetCloseButton(closeTile is { } t && o.Monitor.WorkArea.Intersects(t) ? t : null);
@@ -2468,11 +2520,12 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
             }
         }
 
-        // 窗口标题与悬停框：展开完成才显示；桌面条展开、翻页（窗口区域在动）或放大进入别的桌面时不显示（GDI 文字跟不上逐帧变化）
+        // 窗口标题与悬停框：展开完成才显示；桌面条展开、翻页（窗口区域在动）或放大进入别的桌面时不显示（GDI 文字跟不上逐帧变化）。
+        // 中键 / 右键点卡片关窗的条件相同，但补位途中也可以，按卡片此刻画在哪里命中（WindowAt）
+        var mode = controller.Mode;
+        _cardsClickable = frame.CardsClickable(currentPage, mode);
+        bool labels = frame.LabelsShown(currentPage, mode);
         bool steady = frame.ZoomDesktop < 0;
-        bool pageSettled = currentPage < 0 || Math.Abs(frame.PagePosition - currentPage) < 0.01; // 翻页途中窗口在横移
-        bool labels = frame.LabelOpacity >= 0.5 && frame.BarExpansion < 0.02 && steady && pageSettled && !frame.Dragging && frame.Relayout >= 0.999 &&
-                      controller.Mode != OverviewMode.Desktop;
         if (frame.Dragging != _renderDragging)
         {
             _renderDragging = frame.Dragging;

@@ -81,6 +81,40 @@ public readonly record struct DesktopBarDragFrame(int Source, double X, double Y
         => Motion.Count == count && count > 0 ? Math.Clamp(Motion.SlotAt(index, TimeUs), 0, count - 1) : index;
 }
 
+/// <summary>
+/// 在总览里关掉的窗口（<see cref="OverviewController.RemoveWindow"/>）原位缩小淡出：从关掉那一刻它所在的位置 <paramref name="From"/>
+/// 缩到 0.8 倍并淡出（临界阻尼弹簧，约半秒落定）。每个窗口按自己关掉的时刻 <paramref name="StartUs"/> 走，连着关几个窗口时同时淡出、
+/// 不用等上一个落定（以前要等，后关的窗口在这期间留着一个空缩略图和标题）。
+/// </summary>
+public readonly record struct ClosedWindowFade(long WindowId, RectD From, long StartUs)
+{
+    private static readonly SpringParameters FadeSpring = new(0.3, 1.0);
+
+    /// <summary>这一刻是否已经落定（缩小淡出完了）。</summary>
+    public bool IsSettledAt(long hostUs) => new SpringAnimation(FadeSpring, 0, 1, 0, StartUs).Sample(hostUs).Settled;
+
+    /// <summary>这一刻的矩形与不透明度（零分配）；落定后停在缩小后的位置，完全透明。</summary>
+    public (RectD Rect, double Opacity) At(long hostUs)
+    {
+        double p = Math.Clamp(new SpringAnimation(FadeSpring, 0, 1, 0, StartUs).Sample(hostUs).Value, 0, 1);
+        return (RectD.Lerp(From, From.ScaleAroundCenter(0.8), p), 1 - OverviewVisuals.SmoothStep(0.55, 1, p));
+    }
+}
+
+/// <summary><see cref="OverviewController.RemoveWindow"/> 移走窗口后某一页的新场景（<paramref name="Page"/> = 桌面下标；不分页时为 -1）。</summary>
+public readonly record struct RemovedPage(int Page, OverviewScene Scene);
+
+/// <summary>
+/// <see cref="OverviewController.RemoveWindow"/> 的结果。<paramref name="Pages"/>：移走了它的各页与新场景（宿主按它更新覆盖层）；
+/// <paramref name="Current"/>：其中当前页的新场景（当前页里没有它时为 null）；
+/// <paramref name="Retry"/>：这时移不了（正在拖动或放下别的窗口、正在翻页），宿主过一会儿再试。默认值 = 场景里已经没有它了，不用再试。
+/// </summary>
+public readonly record struct WindowRemoval(bool Retry, IReadOnlyList<RemovedPage>? Pages, OverviewScene? Current)
+{
+    /// <summary>这次移走了它（至少一页）。</summary>
+    public bool Removed => Pages is { Count: > 0 };
+}
+
 /// <summary>渲染线程每帧取到的总览状态。</summary>
 /// <param name="BarExpansion">桌面条展开程度（0 收起 ~ 1 展开）。</param>
 /// <param name="ZoomDesktop">点击后正在放大进入的桌面（-1 = 没有）。</param>
@@ -91,6 +125,11 @@ public readonly record struct DesktopBarDragFrame(int Source, double X, double Y
 /// <param name="DragRect">它这一帧的矩形（<paramref name="DragReturn"/> ≥ 0 时是飞回的起点）。</param>
 /// <param name="DragReturn">没放到别的桌面、正在飞回的进度（0 ~ 1）：从 <paramref name="DragRect"/> 插值到它本来的位置；-1 = 不是在飞回。</param>
 /// <param name="DesktopDrag">正在拖动 / 等待系统排序 / 播放落位动画的桌面缩略图；null = 没有。</param>
+/// <param name="ClosedWindows">
+/// 在总览里关掉的窗口的淡出（它们已移出场景，按窗口 id 对应；null = 没有），按 <paramref name="TimeUs"/> 取样。
+/// 淡出途中不画阴影，见 <see cref="OverviewController.ActiveShadowWeights"/>（#20）。
+/// </param>
+/// <param name="TimeUs">这一帧的时间（主机时钟，微秒）。</param>
 public readonly record struct OverviewFrame(
     double Progress,
     double BackdropOpacity,
@@ -107,10 +146,36 @@ public readonly record struct OverviewFrame(
     RectD DragRect = default,
     double DragOpacity = 1,
     double DragReturn = -1,
-    DesktopBarDragFrame? DesktopDrag = null)
+    DesktopBarDragFrame? DesktopDrag = null,
+    ClosedWindowFade[]? ClosedWindows = null,
+    long TimeUs = 0)
 {
     /// <summary>有窗口在拖动或放下途中（标题、悬停框不画）。</summary>
     public bool Dragging => DragIndex >= 0;
+
+    /// <summary>
+    /// 这一帧能不能用中键 / 右键点窗口卡片关窗：展开到标题显出来了、桌面条收起、没在放大进入别的桌面、没在翻页、没有拖动中的窗口，
+    /// 也不是显示桌面（<paramref name="page"/>：当前页的桌面下标，不分页为 -1）。
+    /// 补位途中（<see cref="Relayout"/> &lt; 1，例如刚关掉一个、其余窗口还在移过去）也可以：按卡片此刻画在哪里命中。
+    /// </summary>
+    public bool CardsClickable(int page, OverviewMode mode) =>
+        LabelOpacity >= 0.5 && BarExpansion < 0.02 && ZoomDesktop < 0 && (page < 0 || Math.Abs(PagePosition - page) < 0.01) && !Dragging &&
+        mode != OverviewMode.Desktop;
+
+    /// <summary>
+    /// 悬停框、关闭按钮与 GDI 画的窗口标题显不显示：同 <see cref="CardsClickable"/>，还要补位落定——它们不逐帧跟着窗口走
+    /// （所以桌面条展开、翻页、放大进入别的桌面时窗口区域在动，也不显示）。共享缩略图下的标题由渲染线程逐帧跟着窗口画，不归它管。
+    /// </summary>
+    public bool LabelsShown(int page, OverviewMode mode) => CardsClickable(page, mode) && Relayout >= 0.999;
+
+    /// <summary>窗口 <paramref name="windowId"/> 在总览里关掉后的淡出；不是关掉的窗口为 null（零分配）。</summary>
+    public ClosedWindowFade? ClosedFadeOf(long windowId)
+    {
+        if (ClosedWindows is { } fades)
+            for (int k = fades.Length - 1; k >= 0; k--)
+                if (fades[k].WindowId == windowId) return fades[k];
+        return null;
+    }
 }
 
 /// <summary>
@@ -133,6 +198,7 @@ public readonly record struct OverviewFrame(
 public sealed class OverviewController : IGestureTarget
 {
     private const double SettleEpsilon = 1e-3;
+    private const long RelayoutVelocityStepUs = 1_000; // 估补位速度的差分步长
 
     private readonly IOverviewHost _host;
     private readonly Func<OverviewConfig> _config;
@@ -151,6 +217,8 @@ public sealed class OverviewController : IGestureTarget
     private int _pageAtBegin;
     private double _pageTravelMm = 55;
     private readonly InteractiveTransition _relayout = new(0, 1, 1) { Spring = new(0.32, 1.0) };
+    private RelayoutSegment _segment = NoSegment; // 这一段补位（锁内改；中键 / 右键回看瞄准时的画面用）
+    private RelayoutSegment? _previousSegment; // 这一段起步时上一段还在动：上一段（场景是起步前一刻的）；否则为 null
     private readonly InteractiveTransition _dragShrink = new(0, 1, 0) { Spring = new(0.25, 1.0) };
     private readonly InteractiveTransition _drop = new(0, 1, 0) { Spring = new(0.3, 1.0) };
     private DragStage _drag;
@@ -160,6 +228,7 @@ public sealed class OverviewController : IGestureTarget
     private double _dragW, _dragH, _smallW, _smallH; // 平铺位大小 / 在桌面条上缩到的大小
     private RectD _dropFrom;
     private RectD? _dropInto; // 放到别的桌面：飞到这里并淡出；null = 飞回原位
+    private ClosedWindowFade[] _closedFades = []; // 在总览里关掉、在原位淡出的窗口（UI 线程整体替换，渲染线程取样）
 
     // 拖动桌面缩略图（UI 线程改；渲染线程取样）。_desktopDragSource ≥ 0 ⇔ _desktopStage ≠ None
     private DesktopDragStage _desktopStage;
@@ -496,7 +565,7 @@ public sealed class OverviewController : IGestureTarget
 
     // ---------- 拖动窗口（UI 线程） ----------
 
-    /// <summary>正在拖动或放下途中。</summary>
+    /// <summary>正在拖动或放下途中（关掉的窗口在淡出不算）。</summary>
     public bool IsDragging
     {
         get { lock (_gate) return _drag != DragStage.None; }
@@ -510,6 +579,7 @@ public sealed class OverviewController : IGestureTarget
     {
         lock (_gate)
         {
+            // 关掉的窗口还在淡出、其余窗口还在补位时也可以拖：从此刻画面上的位置拖起（补位接着走）
             if (!_visible || _tracking || _pagerTracking || _zoomDesktop >= 0 || _drag != DragStage.None || _desktopDragSource >= 0) return false;
             if (_transition.Target < 1 - SettleEpsilon || _transition.Peek(hostUs) < 1 - 0.02) return false;
             if (_page >= 0 && Math.Abs(_pager.Peek(hostUs) - _page) > 0.01) return false;
@@ -560,10 +630,11 @@ public sealed class OverviewController : IGestureTarget
             _drop.SnapTo(0);
             _drop.AnimateTo(1, hostUs);
             if (into is null) return null;
-            var next = Scene.Without(_dragIndex, _relayout.Peek(hostUs));
+            var before = Scene;
+            var (relayout, velocity) = RelayoutMotion(hostUs);
+            var next = before.Without(_dragIndex, relayout);
             ReplaceScene(_page, next);
-            _relayout.SnapTo(0);
-            _relayout.AnimateTo(1, hostUs);
+            RestartRelayout(before, next, velocity, hostUs);
             return next;
         }
     }
@@ -571,6 +642,8 @@ public sealed class OverviewController : IGestureTarget
     /// <summary>
     /// 总览展开停稳时直接换成应用窗口视图（UI 线程）：<paramref name="focused"/> 是 <see cref="OverviewScene.Focus"/>（animate）的结果，
     /// 选中程序的窗口从现在的平铺位重排过去、其余淡出；之后按应用窗口视图收起（三指上滑）。
+    /// 关掉的窗口还在淡出、其余窗口还在补位时也可以换：<paramref name="focused"/> 按 relayoutAt = <see cref="RelayoutAt"/>(<paramref name="hostUs"/>) 建，
+    /// 从此刻画面上的位置重排过去，接着补位的势头。
     /// 没有在拖动、翻页、放大进入时才换（宿主另外保证没有翻到别的桌面那一页）；返回是否换了。
     /// </summary>
     public bool FocusApp(OverviewScene focused, long hostUs)
@@ -579,6 +652,8 @@ public sealed class OverviewController : IGestureTarget
         {
             if (!_visible || _tracking || _pagerTracking || _zoomDesktop >= 0 || _transition.Target < 1 - SettleEpsilon || _mode != OverviewMode.All ||
                 _drag != DragStage.None) return false;
+            var before = Scene;
+            var (_, velocity) = RelayoutMotion(hostUs);
             _mode = OverviewMode.App;
             _scene = focused;
             _pages = [];
@@ -586,14 +661,14 @@ public sealed class OverviewController : IGestureTarget
             _desktops = DesktopBarState.Empty;
             _bar.SnapTo(0);
             _hovered = null;
-            _relayout.SnapTo(0);
-            _relayout.AnimateTo(1, hostUs);
+            RestartRelayout(before, focused, velocity, hostUs);
             return true;
         }
     }
 
     /// <summary>
-    /// 应用窗口视图停稳时回到窗口总览（UI 线程）：<paramref name="all"/> 是 <see cref="OverviewScene.ReturnFrom"/> 的结果。
+    /// 应用窗口视图停稳时回到窗口总览（UI 线程）：<paramref name="all"/> 是 <see cref="OverviewScene.ReturnFrom"/> 的结果
+    /// （relayoutAt = <see cref="RelayoutAt"/>(<paramref name="hostUs"/>)，同 <see cref="FocusApp"/>）。
     /// 宿主随后重新提供桌面条与各页（<see cref="SetDesktops"/> / <see cref="SetPages"/>）。返回是否换了。
     /// </summary>
     public bool UnfocusApp(OverviewScene all, long hostUs)
@@ -601,41 +676,148 @@ public sealed class OverviewController : IGestureTarget
         lock (_gate)
         {
             if (!_visible || _tracking || _transition.Target < 1 - SettleEpsilon || _mode != OverviewMode.App || _drag != DragStage.None) return false;
+            var before = Scene;
+            var (_, velocity) = RelayoutMotion(hostUs);
             _mode = OverviewMode.All;
             _scene = all;
             _pages = [];
             _page = -1;
             _hovered = null;
-            _relayout.SnapTo(0);
-            _relayout.AnimateTo(1, hostUs);
+            RestartRelayout(before, all, velocity, hostUs);
             return true;
         }
     }
 
     /// <summary>
-    /// 窗口 <paramref name="windowId"/> 已经关掉（总览里点了关闭按钮）：它在原位缩小淡出，其余窗口补位。
-    /// 返回移走后的当前页场景；不在当前页、或正在拖动时返回 null（拖动中的不加动画，下次准备场景时自然没有它）。
+    /// 某时刻的补位进度（只读，UI 线程用）：补位途中换视图时，新场景按它建（<see cref="OverviewScene.Focus"/> /
+    /// <see cref="OverviewScene.ReturnFrom"/> 的 relayoutAt），从此刻画面上的位置重排过去。
     /// </summary>
-    public OverviewScene? RemoveWindow(long windowId, long hostUs)
+    public double RelayoutAt(long hostUs) => _relayout.Peek(hostUs);
+
+    /// <summary>
+    /// 中键 / 右键松开前大约多久在瞄准（微秒）：鼠标按下到松开、三指轻点落指到抬起（最长 200ms）都在这个量级。
+    /// 见 <see cref="WindowToCloseAt"/>。
+    /// </summary>
+    public const long AimUs = 150_000;
+
+    /// <summary>
+    /// 中键 / 右键在 (<paramref name="x"/>, <paramref name="y"/>) 松开时关哪个窗口（UI 线程）：指针下此刻画着的窗口，而且 <see cref="AimUs"/> 之前指针下也是它。
+    /// 补位途中卡片在移动，瞄准时指针下的窗口可能刚滑走、换成了滑过来的另一个（或者刚滑过来、之前那里是空处）——这一下不算，宁可不关也不关错。
+    /// 补位落定后两个时刻一样，就是指针下的窗口。没有返回 null。
+    /// 只看补位：展开进度与桌面条按此刻（中键 / 右键关窗本来就只在展开、桌面条收起时可用，见 <see cref="OverviewFrame.CardsClickable"/>）。
+    /// </summary>
+    public long? WindowToCloseAt(double x, double y, long hostUs)
     {
         lock (_gate)
         {
             var scene = Scene;
+            double progress = _transition.Peek(hostUs), bar = _bar.Peek(hostUs);
+            int index = scene.HitTest(x, y, progress, bar, _relayout.Peek(hostUs));
+            if (index < 0) return null;
+            long id = scene.Windows[index].Id;
+            return AimedAt(x, y, hostUs - AimUs, progress, bar) == id ? id : null;
+        }
+    }
+
+    /// <summary>
+    /// 锁内：<paramref name="aimUs"/> 时 (<paramref name="x"/>, <paramref name="y"/>) 处画着的窗口（没有为 null）。
+    /// 补位在那之后重新起步过的：起步时其余窗口是静止的，就是起步那一刻的位置（这一段的进度 0）；起步时上一段还在动（接连关窗、补位途中换视图），
+    /// 按上一段在那时的场景与进度算（每段都是同一个弹簧从 0 起步，按起步时刻与初速度就能算出任一时刻的进度）。
+    /// 再往前推不出来（瞄准之后补位接连在动着重新起步了两次以上）时也为 null。
+    /// </summary>
+    private long? AimedAt(double x, double y, long aimUs, double progress, double bar)
+    {
+        var scene = Scene;
+        double relayout = _relayout.Peek(aimUs); // 这一段起步之前的时刻得到起点 0
+        if (aimUs < _segment.StartUs && _segment.FromMoving)
+        {
+            if (_previousSegment is not { } previous || (aimUs < previous.StartUs && previous.FromMoving)) return null;
+            scene = previous.Scene;
+            relayout = new SpringAnimation(_relayout.Spring, 0, 1, previous.V0, previous.StartUs).Sample(aimUs).Value;
+        }
+        int index = scene.HitTest(x, y, progress, bar, relayout);
+        return index >= 0 ? scene.Windows[index].Id : null;
+    }
+
+    /// <summary>
+    /// 左键在 (<paramref name="x"/>, <paramref name="y"/>) 按下（<paramref name="hostUs"/>）时点中了什么（UI 线程，按那一刻画面上的位置）：
+    /// 卡片（Card），没点中卡片时是哪个窗口的标题行（Label）。都是窗口 id——松开时在那时的场景里按 id 找：
+    /// 按住期间可能有窗口被移走、其余窗口重新补位，松开时再按位置找，可能找到别的窗口或空处（点空处会收起总览）。
+    /// 先认卡片（同悬停）：落定后两者不重叠，补位途中别的窗口的标题行可能正扫过这张卡片。
+    /// </summary>
+    public (long? Card, long? Label) ClickTargetAt(double x, double y, long hostUs)
+    {
+        lock (_gate)
+        {
+            var scene = Scene;
+            double relayout = _relayout.Peek(hostUs);
+            int index = scene.HitTest(x, y, _transition.Peek(hostUs), _bar.Peek(hostUs), relayout);
+            if (index >= 0) return (scene.Windows[index].Id, null);
+            int label = scene.LabelHitTest(x, y, relayout);
+            return (null, label >= 0 ? scene.Windows[label].Id : null);
+        }
+    }
+
+    /// <summary>
+    /// 窗口 <paramref name="windowId"/> 已经关掉（总览里点了关闭按钮）：马上从各页移走它（UI 线程）。
+    /// <list type="bullet">
+    /// <item>当前页：在原位缩小淡出（<see cref="ClosedWindowFade"/>），其余窗口从此刻画面上的位置补位；正在补位时接着原来的势头走，不顿一下。
+    /// 连着关几个窗口时各自马上移走、同时淡出，不用等上一个落定。</item>
+    /// <item>应用窗口视图里其他程序的窗口（排除的，本来就看不见）：只标成移走，回到总览时它不再淡入一个空缩略图。</item>
+    /// <item>别的页（固定到所有桌面的窗口每页都有）：那一页不在屏幕上，直接移走、排到新位置。</item>
+    /// </list>
+    /// 正在拖动或放下别的窗口、正在翻页（另一页还在屏幕上，宿主的当前页也可能还没跟上）时移不了，返回 <see cref="WindowRemoval.Retry"/>，宿主过一会儿再试；
+    /// 三指收起、放大进入别的桌面不挡。场景里已经没有它时返回默认值。
+    /// </summary>
+    public WindowRemoval RemoveWindow(long windowId, long hostUs)
+    {
+        lock (_gate)
+        {
+            if (!_visible) return default;
+            int current = _page;
+            var pages = _pages;
+            var scene = Scene;
             int index = scene.IndexOf(windowId);
-            if (!_visible || index < 0 || !scene.IsPresent(index) || _drag != DragStage.None) return null;
-            var tile = scene.Tile(index, _bar.Peek(hostUs), _relayout.Peek(hostUs));
-            _dragIndex = index;
-            _dropFrom = tile;
-            _dropInto = tile.ScaleAroundCenter(0.8);
-            _drag = DragStage.Dropping;
-            _drop.SnapTo(0);
-            _drop.AnimateTo(1, hostUs);
-            var next = scene.Without(index, _relayout.Peek(hostUs));
-            ReplaceScene(_page, next);
-            _relayout.SnapTo(0);
-            _relayout.AnimateTo(1, hostUs);
+            bool here = index >= 0 && !scene.IsRemoved(index), elsewhere = false;
+            for (int k = 0; k < pages.Count && !elsewhere; k++)
+                elsewhere = k != current && pages[k].IndexOf(windowId) is int j and >= 0 && pages[k].IsPresent(j);
+            if (!here && !elsewhere) return default; // 早已移走，或者不在场景里：不用再试
+            if (_drag != DragStage.None || _pagerTracking || (current >= 0 && Math.Abs(_pager.Peek(hostUs) - current) > 0.01))
+                return new WindowRemoval(true, null, null);
+
+            var removed = new List<RemovedPage>();
+            OverviewScene? after = null;
+            if (here)
+            {
+                if (scene.IsPresent(index))
+                {
+                    var (relayout, velocity) = RelayoutMotion(hostUs);
+                    var tile = scene.Tile(index, _bar.Peek(hostUs), relayout);
+                    // 整体替换（渲染线程拿着的那份不变）；落定了的不再留着
+                    _closedFades = [.. _closedFades.Where(f => f.WindowId != windowId && !f.IsSettledAt(hostUs)), new ClosedWindowFade(windowId, tile, hostUs)];
+                    after = scene.Without(index, relayout);
+                    ReplaceScene(current, after);
+                    RestartRelayout(scene, after, velocity, hostUs);
+                }
+                else
+                {
+                    after = scene.MarkRemoved(index); // 应用窗口视图里其他程序的窗口：其余窗口不动
+                    ReplaceScene(current, after);
+                }
+                removed.Add(new RemovedPage(current, after));
+            }
+            for (int k = 0; k < pages.Count; k++)
+            {
+                if (k == current) continue;
+                var page = pages[k];
+                int i = page.IndexOf(windowId);
+                if (i < 0 || !page.IsPresent(i)) continue;
+                var next = page.Without(i, animate: false);
+                ReplaceScene(k, next);
+                removed.Add(new RemovedPage(k, next));
+            }
             if (_hovered == windowId) _hovered = null;
-            return next;
+            return new WindowRemoval(false, removed, after);
         }
     }
 
@@ -664,6 +846,77 @@ public sealed class OverviewController : IGestureTarget
             if (page == _page) _scene = scene;
         }
         else _scene = scene;
+    }
+
+    /// <summary>
+    /// 锁内：补位此刻的进度与速度（每秒）。速度用只读的 Peek 往后取两点做二阶前向差分（不取起步之前的值：起步前是常数，会把速度估小）；
+    /// 快落定时按 0（往后取的点可能已经落定、跳到了终点）。
+    /// </summary>
+    private (double Value, double Velocity) RelayoutMotion(long hostUs)
+    {
+        double p = _relayout.Peek(hostUs);
+        if (p >= 0.995 || _relayout.Phase != TransitionPhase.Animating) return (p, 0);
+        double p1 = _relayout.Peek(hostUs + RelayoutVelocityStepUs), p2 = _relayout.Peek(hostUs + 2 * RelayoutVelocityStepUs);
+        return (p, (4 * p1 - 3 * p - p2) / (2 * RelayoutVelocityStepUs / 1e6));
+    }
+
+    /// <summary>
+    /// 锁内：场景从 <paramref name="before"/> 换成了 <paramref name="next"/>（next 的旧位置 = 此刻画面上的位置），补位从 0 重新走到 1。
+    /// 换之前补位还在走（速度 <paramref name="velocity"/>）时，新的补位带上初速度，让各窗口在画面上的速度尽量接上（按位移方向取最小二乘），
+    /// 不会先停一下再起步；初速度不超过弹簧角频率，临界阻尼弹簧就不会越过终点。
+    /// </summary>
+    private void RestartRelayout(OverviewScene before, OverviewScene next, double velocity, long hostUs)
+    {
+        double v0 = 0;
+        if (velocity > 0 && before.Count == next.Count)
+        {
+            double dot = 0, norm = 0;
+            for (int i = 0; i < next.Count; i++)
+            {
+                if (!next.IsPresent(i) || !before.IsPresent(i)) continue;
+                // 画面速度：换之前 = velocity × (a1 − a0)，换之后 = v0 × (b1 − b0)
+                RectD a0 = before.Tile(i, 0, 0), a1 = before.Tile(i, 0, 1), b0 = next.Tile(i, 0, 0), b1 = next.Tile(i, 0, 1);
+                dot += Dot(a1, a0, b1, b0);
+                norm += Dot(b1, b0, b1, b0);
+            }
+            if (norm > 1e-6) v0 = Math.Clamp(velocity * dot / norm, 0, 0.99 * _relayout.Spring.AngularFrequency);
+        }
+        // 记下这一段（与还在动的上一段），中键 / 右键回看瞄准时的画面用（AimedAt）
+        bool moving = _relayout.Phase == TransitionPhase.Animating && _relayout.Peek(hostUs) < 1;
+        _previousSegment = moving ? _segment with { Scene = before } : null;
+        _segment = new RelayoutSegment(next, hostUs, v0, moving);
+        _relayout.SnapTo(0);
+        _relayout.AnimateTo(1, hostUs, v0);
+    }
+
+    /// <summary>
+    /// 补位的一段（<see cref="RestartRelayout"/>）：从 <paramref name="StartUs"/> 起场景是 <paramref name="Scene"/>，补位进度是初速度 <paramref name="V0"/>、
+    /// 从 0 走到 1 的弹簧。<paramref name="FromMoving"/>：起步时上一段还在动（起步之前的画面要按上一段算）。
+    /// </summary>
+    private readonly record struct RelayoutSegment(OverviewScene Scene, long StartUs, double V0, bool FromMoving);
+
+    /// <summary>没有在补位（或者补位属于离开了的那一页）：起步之前的画面就是现在这样。</summary>
+    private static readonly RelayoutSegment NoSegment = new(OverviewScene.Empty, long.MinValue, 0, false);
+
+    /// <summary>两段位移 (a1 − a0)、(b1 − b0) 的内积（左、上、宽、高四个分量）。</summary>
+    private static double Dot(RectD a1, RectD a0, RectD b1, RectD b0)
+        => (a1.Left - a0.Left) * (b1.Left - b0.Left) + (a1.Top - a0.Top) * (b1.Top - b0.Top)
+         + (a1.Width - a0.Width) * (b1.Width - b0.Width) + (a1.Height - a0.Height) * (b1.Height - b0.Height);
+
+    /// <summary>锁内：换了一页。补位、关掉的窗口的淡出都只属于离开的那一页，新的一页不在补位。</summary>
+    private void LeavePage()
+    {
+        _relayout.SnapTo(1);
+        _segment = NoSegment;
+        _previousSegment = null;
+        _closedFades = [];
+    }
+
+    private static bool AllSettled(ClosedWindowFade[] fades, long hostUs)
+    {
+        foreach (var fade in fades)
+            if (!fade.IsSettledAt(hostUs)) return false;
+        return true;
     }
 
     private RectD DragRect(double shrink)
@@ -940,8 +1193,11 @@ public sealed class OverviewController : IGestureTarget
         double dragOpacity = 1, dragReturn = -1;
         DesktopBarDragFrame? desktopDrag = null;
         bool reorderSettled = false;
+        ClosedWindowFade[] closed;
         lock (_gate)
         {
+            closed = _closedFades; // 撤层前先取：撤层那一帧还按淡出画（与放下一样）
+            if (closed.Length > 0 && AllSettled(closed, hostUs)) _closedFades = []; // 都淡出完了就不再留着（这一帧还按它们画）
             zoomDesktop = _zoomDesktop;
             if (_desktopStage != DesktopDragStage.None && _desktopMotion is { } motion)
             {
@@ -994,6 +1250,7 @@ public sealed class OverviewController : IGestureTarget
                     _bar.SnapTo(0);
                     _zoom.SnapTo(0);
                     _drag = DragStage.None;
+                    _closedFades = [];
                     _relayout.SnapTo(1);
                 }
             }
@@ -1007,6 +1264,7 @@ public sealed class OverviewController : IGestureTarget
                     hide = true;
                     _bar.SnapTo(0);
                     _drag = DragStage.None;
+                    _closedFades = [];
                     _relayout.SnapTo(1);
                 }
                 else if (s.Value >= 1 - SettleEpsilon)
@@ -1027,11 +1285,12 @@ public sealed class OverviewController : IGestureTarget
         if (reorderSettled) _host.DesktopReorderSettled();
         return new OverviewFrame(s.Value, OverviewVisuals.BackdropOpacity(s.Value), OverviewVisuals.LabelOpacity(s.Value),
             s.Phase, visible, emphasized, bar.Value, zoomDesktop, zoomDesktop >= 0 ? zoom.Value : 0, _page >= 0 ? pager.Value : 0,
-            relayout.Value, dragIndex, dragRect, dragOpacity, dragReturn, desktopDrag);
+            relayout.Value, dragIndex, dragRect, dragOpacity, dragReturn, desktopDrag, closed.Length > 0 ? closed : null, hostUs);
     }
 
     /// <summary>
     /// 按帧计算每个窗口用「活动阴影」的权重（零分配）：原前台窗口是活动的；收起时被强调（要成为前台）的窗口随进度逐渐接过来。
+    /// 在总览里关掉、正在原位淡出的窗口是 <see cref="WindowShadow.None"/>：不画阴影（#20）。
     /// </summary>
     public static void ActiveShadowWeights(OverviewScene scene, in OverviewFrame frame, Span<double> dest)
     {
@@ -1039,13 +1298,16 @@ public sealed class OverviewController : IGestureTarget
         for (int i = 0; i < scene.Count; i++)
         {
             var w = scene.Windows[i];
-            dest[i] = WindowShadow.ActiveWeight(w.IsForeground, target == w.Id, target is not null, frame.Progress);
+            dest[i] = scene.IsRemoved(i) && frame.ClosedFadeOf(w.Id) is { } closed && !closed.IsSettledAt(frame.TimeUs)
+                ? WindowShadow.None
+                : WindowShadow.ActiveWeight(w.IsForeground, target == w.Id, target is not null, frame.Progress);
         }
     }
 
     /// <summary>
     /// 按帧计算每个窗口的当前矩形与不透明度，写进 <paramref name="dest"/>（长度 ≥ 场景窗口数，零分配）。
-    /// 桌面条展开时平铺区域往下缩；放大进入别的桌面时整体淡出；移到别的桌面的窗口不画，拖动中的窗口跟着指针。
+    /// 桌面条展开时平铺区域往下缩；放大进入别的桌面时整体淡出；移到别的桌面的窗口不画，拖动中的窗口跟着指针，
+    /// 在总览里关掉的窗口各自在原位缩小淡出（<see cref="ClosedWindowFade"/>）。
     /// </summary>
     public static void WindowRects(OverviewScene scene, in OverviewFrame frame, Span<RectD> dest, Span<double> opacity)
     {
@@ -1059,20 +1321,24 @@ public sealed class OverviewController : IGestureTarget
                 if (frame.DragReturn >= 0) dest[i] = RectD.Lerp(frame.DragRect, dest[i], frame.DragReturn);
                 else (dest[i], opacity[i]) = (frame.DragRect, frame.DragOpacity);
             }
-            else if (scene.IsRemoved(i)) opacity[i] = 0;
+            else if (scene.IsRemoved(i))
+            {
+                if (frame.ClosedFadeOf(w.Id) is { } closed) (dest[i], opacity[i]) = closed.At(frame.TimeUs);
+                else opacity[i] = 0;
+            }
             else if (frame.Relayout < 1 && scene.IsEntering(i))
             {
-                // 从应用窗口视图回到总览：其他程序的窗口在平铺位上随重排淡入、略微放大
-                double r = Math.Clamp(frame.Relayout, 0, 1);
-                (dest[i], opacity[i]) = (dest[i].ScaleAroundCenter(0.92 + 0.08 * r), OverviewVisuals.SmoothStep(0.25, 1, r));
+                // 从应用窗口视图回到总览：其他程序的窗口在平铺位上随重排淡入、略微放大（淡入途中又补位时接着淡，见 OverviewScene.FadeAt）
+                double f = scene.FadeAt(frame.Relayout);
+                (dest[i], opacity[i]) = (OverviewVisuals.EnteringRect(dest[i], f), OverviewVisuals.EnteringOpacity(f));
             }
             else if (scene.IsExcluded(i))
             {
                 // 应用窗口视图里其他程序的窗口：留在原位，随进度淡出；从总览直接换过来时在平铺位上随重排淡出、略微缩小
                 if (frame.Relayout < 1 && scene.RelayoutFrom(i) is { } from)
                 {
-                    double r = Math.Clamp(frame.Relayout, 0, 1);
-                    (dest[i], opacity[i]) = (from.ScaleAroundCenter(1 - 0.08 * r), 1 - OverviewVisuals.SmoothStep(0, 0.7, r));
+                    double f = scene.FadeAt(frame.Relayout);
+                    (dest[i], opacity[i]) = (from.ScaleAroundCenter(1 - 0.08 * f), 1 - OverviewVisuals.SmoothStep(0, 0.7, f));
                 }
                 else (dest[i], opacity[i]) = (w.Source, w.IsMinimized ? 0 : 1 - Math.Clamp(frame.Progress, 0, 1));
             }
@@ -1109,6 +1375,7 @@ public sealed class OverviewController : IGestureTarget
             if (!_visible || _pages.Count < 2 || _page < 0 || _pagerTracking || _zoomDesktop >= 0 || _drag != DragStage.None || _desktopDragSource >= 0) return false;
             int target = Math.Clamp(_page + Math.Sign(direction), 0, _pages.Count - 1);
             if (target == _page) return true;
+            LeavePage();
             _page = target;
             _desktops = _desktops with { Current = target };
             _hovered = null;
@@ -1181,6 +1448,7 @@ public sealed class OverviewController : IGestureTarget
             int page = (int)Math.Round(target);
             if (page != _page && page >= 0 && page < _pages.Count)
             {
+                LeavePage();
                 _page = page;
                 _desktops = _desktops with { Current = page };
                 _hovered = null;
