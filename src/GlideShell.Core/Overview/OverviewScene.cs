@@ -134,6 +134,33 @@ public sealed class OverviewScene
     }
 
     /// <summary>
+    /// 应用窗口视图看哪个窗口所属的程序：前台窗口；前台不是场景里的窗口（点了桌面、任务栏等）时取最上层没最小化的；
+    /// 都最小化了（例如刚显示过桌面）先取 <paramref name="lastHidden"/> 里还在场景里的第一个，再取最上层的最小化窗口。
+    /// 只看平铺着的窗口（<see cref="IsPresent"/>）：应用窗口视图里其他程序的窗口可能还留着前台标记（见 <see cref="Focus"/>）。
+    /// 场景里没有窗口时为 null。以前都最小化了就不筛选，应用窗口视图里是所有程序的窗口（#22）。
+    /// </summary>
+    /// <param name="lastHidden">
+    /// 上次显示桌面最小化的窗口，按当时的层次（最上层在前；没有为 null）。最小化窗口在系统里的层次按最小化的先后排，
+    /// 已经不是用户用过的先后，显示桌面前最上层的那个才是用户刚才在用的程序。
+    /// </param>
+    public OverviewWindow? CurrentAppWindow(IReadOnlyList<long>? lastHidden = null)
+    {
+        OverviewWindow? restored = null, any = null;
+        for (int i = 0; i < Count; i++)
+        {
+            if (!IsPresent(i)) continue;
+            var w = Windows[i];
+            if (w.IsForeground) return w;
+            if (!w.IsMinimized) restored ??= w;
+            any ??= w;
+        }
+        if (restored is null && lastHidden is not null)
+            foreach (long id in lastHidden)
+                if (IndexOf(id) is int k and >= 0 && IsPresent(k)) return Windows[k];
+        return restored ?? any;
+    }
+
+    /// <summary>
     /// 应用窗口视图：只平铺 <paramref name="include"/> 选中的窗口，排在 <paramref name="areas"/> 里（通常没有桌面条）；
     /// 其余窗口标成排除。窗口下标不变，缩略图注册可以直接沿用。前台标记交给选中窗口里最上层的非最小化窗口。
     /// <paramref name="minimizedShelf"/>：同一块屏上既有普通窗口又有最小化窗口时，最小化的缩小排在底部一排（之后补位也按这个规则）。

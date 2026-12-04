@@ -252,6 +252,7 @@ internal static class English
         ["鼠标"] = "Mouse",
         ["没有开启按键手势"] = "Button gestures are off",
         ["按住{0}拖动：左右切换桌面，上拉总览，下拉应用窗口"] = "Hold {0} and drag: left / right switches desktops, up opens the overview, down shows app windows",
+        ["按住{0}拖动：左右切换桌面，上拉总览"] = "Hold {0} and drag: left / right switches desktops, up opens the overview",
         ["设置"] = "Settings",
         ["小提示：在窗口总览里点某个窗口下面的标题，可以只看这个程序的窗口；三指左右滑可以在窗口之间切换。"] =
             "Tip: in the overview, click the title under a window to see only that app's windows. Swipe three fingers left or right to switch between windows.",
@@ -293,7 +294,8 @@ internal static class English
         ["窗口总览把所有窗口平铺开（像 Mac 的调度中心）：顶部是各个虚拟桌面，点窗口切过去，拖窗口到上面的桌面就移过去。"] =
             "The overview spreads out all windows (like Mission Control on a Mac). Virtual desktops are along the top; click a window to switch to it, or drag it onto a desktop to move it there.",
         ["只看当前程序的窗口"] = "Show only the current app's windows",
-        ["没打开总览时三指下滑：只平铺当前程序的窗口（像 Mac 的 App Exposé）"] = "Three-finger swipe down when the overview is closed tiles only the current app's windows (like App Exposé on a Mac)",
+        ["没打开总览时，触摸板下滑或按住鼠标键往下拖：只平铺当前程序的窗口（像 Mac 的 App Exposé）。往上始终是所有窗口"] =
+            "With the overview closed, swiping down on the touchpad or dragging down with the mouse button held tiles only the current app's windows (like App Exposé on a Mac). Up always shows all windows",
         ["同一程序的窗口排在一起"] = "Group windows by app",
         ["默认按窗口原来的位置就近排"] = "By default, windows are placed near where they are on screen",
         ["背景变暗"] = "Dim background",
@@ -318,6 +320,8 @@ internal static class English
         ["按住鼠标键拖动"] = "Hold a mouse button and drag",
         ["像 Mac Mouse Fix 一样：按住一个鼠标键拖动，左右切换桌面（桌面跟着指针走），上拉打开总览，下拉只看当前程序的窗口。只点一下仍是这个键原来的功能。"] =
             "Like Mac Mouse Fix: hold a mouse button and drag. Left / right switches desktops (the desktop follows the pointer), up opens the overview, down shows only the current app's windows. A plain click still does what the button normally does.",
+        ["像 Mac Mouse Fix 一样：按住一个鼠标键拖动，左右切换桌面（桌面跟着指针走），上拉打开总览。只点一下仍是这个键原来的功能。"] =
+            "Like Mac Mouse Fix: hold a mouse button and drag. Left / right switches desktops (the desktop follows the pointer), up opens the overview. A plain click still does what the button normally does.",
         ["按住的键"] = "Button to hold",
         ["侧键一般在鼠标左侧拇指的位置。开着时移动鼠标会占一点 CPU（回报率越高越多），不用就选「不使用」"] =
             "Side buttons are usually under your thumb on the left of the mouse. While on, moving the mouse uses a little CPU (more at higher polling rates); choose “Off” if you don't use it",

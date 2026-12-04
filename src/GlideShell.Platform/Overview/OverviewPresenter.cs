@@ -84,6 +84,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     private Task<Guid?>? _dropMove; // 已放到别的桌面：移动窗口（新建桌面时先建）的任务，结果是目标桌面
     private readonly HashSet<long> _moved = []; // 本次会话移到别的桌面的窗口
     private readonly HashSet<long> _closed = []; // 本次会话在总览里点关的窗口
+    private readonly Dictionary<long, (long At, int Cloak)> _closeRequests = []; // 在总览里点关的时刻（Environment.TickCount64）与当时的 cloak 位
     private nint _lastForeground; // UI 线程：上一个前台窗口（前台监视器报的，不含本进程的窗口）
     private bool _renderDragging; // 渲染线程：上一帧有拖动 / 放下中的窗口
 
@@ -217,6 +218,16 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     public void Closing(long? focusWindowId) => _ui.Post(() =>
     {
         if (_shown && Controller.Mode == OverviewMode.Desktop) return; // 拉回会话一开始就已经在还原了（FocusDesktop）
+        // 点了关、还开着的窗口（例如窗口里弹了确认，或者迟迟不关）：收起时照常带着阴影飞回去，撤层那一刻与真实窗口一致。
+        // 刚点的（150ms 内）先不动：程序多半马上就隐藏窗口，这时恢复阴影，缩略图一空就露出残影；真没关掉的，WatchClose 发现对话框或超时时会恢复。
+        // 已经隐藏或被 cloak 的接着不画（缩略图空了），等发现它关掉再移走
+        long nowMs = Environment.TickCount64;
+        foreach (long pending in Controller.PendingCloses)
+        {
+            var (at, cloak) = _closeRequests.GetValueOrDefault(pending);
+            nint h = (nint)pending;
+            if (nowMs - at >= 150 && User32.IsWindowVisible(h) && (WindowCatalog.CloakState(h) & ~cloak) == 0) Controller.CloseCancelled(pending);
+        }
         if (focusWindowId is not { } id || !_shown) return;
         RaiseForDismiss(id);
         if (_activatedId == id) return;
@@ -550,17 +561,20 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     }
 
     /// <summary>
-    /// 应用窗口视图：在预热好的场景上只平铺前台程序的窗口（按进程名；前台不是场景里的窗口时取最上层的窗口），
-    /// 其他程序的窗口原地淡出。下标不变，缩略图注册直接沿用；没有桌面条，也不分页。
+    /// 应用窗口视图：在预热好的场景上只平铺前台程序的窗口（按进程名；前台不是场景里的窗口时取最上层的窗口，
+    /// 见 <see cref="OverviewScene.CurrentAppWindow"/>），其他程序的窗口原地淡出。下标不变，缩略图注册直接沿用；没有桌面条，也不分页。
     /// </summary>
     private void FocusApp()
     {
         var scene = Controller.Scene;
-        var front = scene.Windows.FirstOrDefault(w => w.IsForeground) ?? scene.Windows.FirstOrDefault(w => !w.IsMinimized);
-        if (front is null) return;
-        string app = front.ProcessName;
+        long[] hidden = Array.ConvertAll(_desktopHidden, h => (long)h);
+        var front = scene.CurrentAppWindow(hidden);
+        if (front is { IsForeground: false })
+            Log.Info($"应用窗口视图：前台不是总览里的窗口，按{(!front.IsMinimized ? "最上层的" : Array.IndexOf(hidden, front.Id) >= 0 ? "显示桌面前最上层的" : "最上层的最小化")}窗口所属的程序");
+        string app = front?.ProcessName ?? "";
         var areas = _overlays.Select(o => new OverviewArea(o.Monitor.WorkArea, o.Monitor.DpiScale)).ToList();
-        var focused = scene.Focus(w => app.Length > 0 ? w.ProcessName == app : w.Id == front.Id, areas, minimizedShelf: true);
+        // 一个窗口都没有（front 为 null）也换成应用窗口视图（空的）：不留着桌面条、别的桌面那几页和后台程序栏
+        var focused = scene.Focus(w => front is not null && (app.Length > 0 ? w.ProcessName == app : w.Id == front.Id), areas, minimizedShelf: true);
         _allScene = _overlays.All(o => o.OnHomePage) ? scene : null;
         Controller.SetScene(focused);
         Controller.SetDesktops(DesktopBarState.Empty);
@@ -574,7 +588,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
             o.PrepareBar(null, DesktopState.Empty, [], foreground);
         }
         _dockOverlay?.PrepareDock(null, [], false); // 应用窗口视图没有后台程序栏（预热时已按上次的列表摆好了）
-        Log.Info($"应用窗口视图：{Path.GetFileName(app)}，{focused.PresentCount} 个窗口");
+        Log.Info($"应用窗口视图：{(front is null ? "没有窗口" : Path.GetFileName(app))}，{focused.PresentCount} 个窗口");
     }
 
     /// <summary>
@@ -844,6 +858,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     {
         foreach (var o in _overlays) o.Release();
         Controller.SetScene(OverviewScene.Empty);
+        _allScene = null;
         _prepared = false;
         _hoveredId = null;
         _raisedId = null;
@@ -856,6 +871,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         _pageBuffers = null;
         _moved.Clear();
         _closed.Clear();
+        _closeRequests.Clear();
         _dropMove = null;
         _removeOnSwitch = null;
         _dragging = false;
@@ -1350,32 +1366,51 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     }
 
     /// <summary>
-    /// 关闭按钮：像点窗口自己的「×」一样发 SC_CLOSE，然后每 50ms 看一次：窗口没了（或隐藏了）就在总览里移走它、其余窗口补位
+    /// 关闭按钮：像点窗口自己的「×」一样发 SC_CLOSE，然后不停地看（头半秒约每 16ms 一次，之后每 50ms）：窗口没了（隐藏了，或者商店应用被 cloak 了）就在总览里移走它、其余窗口补位
     /// （别的桌面那几页里有它也一并移走；正在拖动、翻页时等停下再移），这一页一个窗口都不剩了就收起总览；弹出了确认框（例如「是否保存」），或 1.5 秒后还在，就收起总览并把它切到前台，让用户看到它在问什么。
+    /// 发命令的同时就不再画它的阴影（<see cref="OverviewController.CloseRequested"/>）：程序隐藏窗口往往比这里发现得早，缩略图空了以后阴影会露出来（#20）。
     /// </summary>
     private void CloseWindow(long id)
     {
         nint hwnd = (nint)id;
         _closed.Add(id); // 它是前台窗口的话，关掉后前台会换走：见 OnForegroundChanged
-        User32.PostMessageW(hwnd, 0x0112 /* WM_SYSCOMMAND */, 0xF060 /* SC_CLOSE */, 0);
-        Log.Info($"总览：关闭窗口 0x{id:X}");
+        int cloak = WindowCatalog.CloakState(hwnd); // 别的桌面那几页里的窗口本来就是外壳 cloak 的，挂起的商店应用是自己 cloak 的
+        _closeRequests[id] = (Environment.TickCount64, cloak);
+        Controller.CloseRequested(id);
+        if (User32.PostMessageW(hwnd, 0x0112 /* WM_SYSCOMMAND */, 0xF060 /* SC_CLOSE */, 0))
+            Log.Info($"总览：关闭窗口 0x{id:X}");
+        else
+        {
+            // 例如以管理员身份运行的程序（普通权限版发不过去）：它不会关，照常画阴影；超时后收起并切到它，让用户自己关
+            Controller.CloseCancelled(id);
+            Log.Warn($"总览：给窗口 0x{id:X} 发关闭命令失败（错误 {System.Runtime.InteropServices.Marshal.GetLastPInvokeError()}）");
+        }
         Select(-1);
-        WatchClose(id, Environment.TickCount64 + 1500);
+        long now = Environment.TickCount64;
+        WatchClose(id, _sessionStartUs, now + 1500, now + 500, cloak);
     }
 
-    private void WatchClose(long id, long deadline) => _ui.PostDelayed(50, () =>
+    /// <param name="session">发关闭命令时这次总览的 <see cref="_sessionStartUs"/>：总览收起后马上又打开了，就不再管上一次的关闭。</param>
+    /// <param name="fastUntil">这之前每 16ms 看一次（控制台窗口约 15ms、Windows 终端约 26ms 就隐藏了，发现得越早，空着的缩略图留得越短），之后每 50ms。</param>
+    /// <param name="cloakBefore">发关闭命令时它的 cloak 位：只有之后多出来的位才说明它在关（见 <see cref="WindowCatalog.NewlyCloakedOnCurrentDesktop"/>）。</param>
+    private void WatchClose(long id, long session, long deadline, long fastUntil, int cloakBefore) => _ui.PostDelayed(Environment.TickCount64 < fastUntil ? 16 : 50, () =>
     {
-        if (!_shown) return;
+        if (!_shown || _sessionStartUs != session) return;
         nint hwnd = (nint)id;
-        if (!User32.IsWindow(hwnd) || !User32.IsWindowVisible(hwnd))
+        bool gone = !User32.IsWindow(hwnd) || !User32.IsWindowVisible(hwnd);
+        // 商店应用（计算器、设置）关闭时先在当前桌面上被外壳 cloak（实测计算器约 30ms、设置约 13ms），隐藏、销毁要晚得多，也可能一直挂着不销毁。
+        // 翻页、放大进入别的桌面会切换真实桌面，原桌面上的窗口也会被 cloak：那种不算；拖到别的桌面的窗口也不算
+        bool shellHidden = !gone && !_moved.Contains(id) && WindowCatalog.NewlyCloakedOnCurrentDesktop(hwnd, cloakBefore);
+        if (gone || shellHidden)
         {
             var removal = Controller.RemoveWindow(id, HostClock.NowUs());
             if (removal.Retry)
             {
                 // 正在拖动或放下别的窗口、或者正在翻页：等一会儿再移走它，不然它会空着留在总览里
-                WatchClose(id, deadline);
+                WatchClose(id, session, deadline, fastUntil, cloakBefore);
                 return;
             }
+            if (shellHidden) Log.Info($"总览：窗口 0x{id:X} 在当前桌面上被外壳隐藏了（商店应用关闭时这样），按关掉处理");
             if (removal.Pages is { } pages)
                 foreach (var (page, after) in pages)
                     foreach (var o in _overlays) o.ReplaceScene(page, after);
@@ -1392,11 +1427,12 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         if ((popup != 0 && popup != hwnd) || Environment.TickCount64 >= deadline)
         {
             Log.Info($"总览：窗口 0x{id:X} 没有直接关掉（{(popup != 0 && popup != hwnd ? "弹出了对话框" : "超时")}），收起并切到它");
+            Controller.CloseCancelled(id); // 它还在：收起时照常带着阴影飞回去
             RaiseForDismiss(id);
             Controller.Close(id, HostClock.NowUs());
             return;
         }
-        WatchClose(id, deadline);
+        WatchClose(id, session, deadline, fastUntil, cloakBefore);
     });
 
     private static DesktopBarHit BarHit(DesktopBarGeometry bar, double x, double y, double expansion) => bar.Hit(x, y, expansion);

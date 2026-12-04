@@ -297,6 +297,148 @@ public class WindowDragTests
     }
 
     [Fact]
+    public void A_closed_window_starts_fading_at_once()
+    {
+        // #20：关掉时缩略图多半已经空了，或者只剩一部分（Windows 终端留下一条黑色标题栏）：不先停在不透明，约 150ms 淡完
+        var (c, _, t) = Opened();
+        Assert.True(c.RemoveWindow(2, t).Removed);
+        Rect(c, t + 16_000, 1, out double first);
+        Rect(c, t + 50_000, 1, out double early);
+        Rect(c, t + 100_000, 1, out double late);
+        Rect(c, t + 160_000, 1, out double gone);
+        Assert.True(first < 1);
+        Assert.True(early < 0.8);
+        Assert.True(late < early);
+        Assert.Equal(0, gone, 3);
+    }
+
+    [Fact]
+    public void A_window_being_closed_draws_no_shadow_before_it_is_found_closed()
+    {
+        // #20：程序收到关闭命令后几毫秒就隐藏窗口（控制台窗口约 15ms），比宿主发现得早：这期间缩略图已经空了，
+        // 阴影照画就露出垫在窗口下面的阴影图（信封状的残影）。所以发出关闭命令时就不画它的阴影
+        var (c, _, t) = Opened();
+        c.CloseRequested(2);
+        c.CloseRequested(2); // 连点两下：只记一次
+        var frame = c.Sample(t + 10_000);
+        Assert.Equal(new long[] { 2 }, frame.ClosingWindows);
+        Assert.True(frame.IsClosing(2));
+        Assert.False(frame.IsClosing(1));
+        var active = new double[c.Scene.Count];
+        OverviewController.ActiveShadowWeights(c.Scene, frame, active);
+        Assert.Equal(1, active[0]); // 前台窗口照常是活动阴影
+        Assert.Equal(WindowShadow.None, active[1]);
+        Assert.Equal(0, active[2]);
+        Assert.Equal(c.Scene.Tile(1, 0), Rect(c, t + 10_000, 1, out double op)); // 只是不画阴影：还在原位、不透明
+        Assert.Equal(1, op);
+
+        // 发现关掉了：移走、原地淡出（同样不画阴影），不再算「正在关」
+        Assert.True(c.RemoveWindow(2, t + 20_000).Removed);
+        frame = c.Sample(t + 30_000);
+        Assert.Null(frame.ClosingWindows);
+        OverviewController.ActiveShadowWeights(c.Scene, frame, active);
+        Assert.Equal(WindowShadow.None, active[1]);
+    }
+
+    [Fact]
+    public void A_window_that_does_not_close_gets_its_shadow_back()
+    {
+        // 弹出了「是否保存」之类的对话框、或者迟迟不关：宿主收起总览并切到它，它照常带着阴影
+        var (c, _, t) = Opened();
+        c.CloseRequested(2);
+        c.CloseCancelled(2);
+        var frame = c.Sample(t + 10_000);
+        Assert.Null(frame.ClosingWindows);
+        var active = new double[c.Scene.Count];
+        OverviewController.ActiveShadowWeights(c.Scene, frame, active);
+        Assert.Equal(0, active[1]);
+    }
+
+    [Fact]
+    public void A_window_being_closed_stays_shadowless_while_its_removal_waits()
+    {
+        // 拖着别的窗口时关掉的窗口要等放下后才移走（宿主重试）：等的这段时间照样不画阴影
+        var (c, _, t) = Opened();
+        var tile = c.Scene.Tile(0, 0);
+        Assert.True(c.BeginDrag(1, tile.CenterX, tile.CenterY, default, t));
+        c.CloseRequested(2);
+        Assert.True(c.RemoveWindow(2, t + 10_000).Retry);
+        var active = new double[c.Scene.Count];
+        OverviewController.ActiveShadowWeights(c.Scene, c.Sample(t + 20_000), active);
+        Assert.Equal(WindowShadow.None, active[1]);
+
+        // 哪一页都没有的窗口（早已移走）：不再记着
+        c.CloseRequested(99);
+        Assert.Equal(default, c.RemoveWindow(99, t + 30_000));
+        Assert.Equal(new long[] { 2 }, c.Sample(t + 40_000).ClosingWindows);
+
+        // 放下、飞回落定后真正移走：不再记着它
+        c.DragTo(tile.CenterX + 400, tile.CenterY, false, t + 50_000);
+        c.Sample(t + 60_000);
+        Assert.Null(c.EndDrag(null, t + 60_000));
+        c.Sample(t + 3_000_000);
+        Assert.True(c.RemoveWindow(2, t + 3_000_000).Removed);
+        Assert.Null(c.Sample(t + 3_000_100).ClosingWindows);
+    }
+
+    [Fact]
+    public void Close_requests_are_forgotten_once_the_overview_is_gone()
+    {
+        var (c, _, t) = Opened();
+        c.CloseRequested(2);
+        c.Close(null, t);
+        c.Sample(t + 3_000_000); // 收起落定、撤层
+        var after = c.Sample(t + 3_000_100);
+        Assert.False(after.Visible);
+        Assert.Null(after.ClosingWindows);
+        c.CloseRequested(3); // 总览没开着：不记
+        Assert.Null(c.Sample(t + 3_000_200).ClosingWindows);
+
+        // 放大进入别的桌面、落定撤层
+        var (d, _, u) = Opened();
+        d.CloseRequested(2);
+        d.GoToDesktop(1, u);
+        d.Sample(u + 3_000_000);
+        var gone = d.Sample(u + 3_000_100);
+        Assert.False(gone.Visible);
+        Assert.Null(gone.ClosingWindows);
+    }
+
+    [Fact]
+    public void A_window_picked_while_waiting_to_close_flies_back_with_its_shadow()
+    {
+        // 没关掉（例如窗口里弹了确认）、用户点它的卡片去回答：收起时它照常带着阴影飞回去，撤层那一刻与真实窗口一致。
+        // 别的还在等着关的窗口由宿主看情况取消（还开着的取消，已经隐藏的接着不画）
+        var (c, _, t) = Opened();
+        c.CloseRequested(2);
+        c.CloseRequested(3);
+        c.Close(2, t);
+        var frame = c.Sample(t + 100_000);
+        Assert.Equal(new long[] { 3 }, frame.ClosingWindows);
+        Assert.Equal(new long[] { 3 }, c.PendingCloses);
+        var active = new double[c.Scene.Count];
+        OverviewController.ActiveShadowWeights(c.Scene, frame, active);
+        Assert.True(active[1] >= 0);
+        Assert.Equal(WindowShadow.None, active[2]);
+    }
+
+    [Fact]
+    public void Other_pages_draw_no_shadow_for_a_window_waiting_to_close()
+    {
+        // 点了关马上翻页：移走要等翻页停下，离开的那一页滑走时照样不画它的阴影
+        var page = OtherPage(); // 只有窗口 7（那一页最上层，标成前台）
+        var rects = new RectD[1];
+        var op = new double[1];
+        var active = new double[1];
+        var frame = new OverviewFrame(1, 0, 0, Core.Motion.TransitionPhase.Resting, true, null, ClosingWindows: [7]);
+        OverviewController.PageRects(page, frame, rects, op, active);
+        Assert.Equal(WindowShadow.None, active[0]);
+        Assert.Equal(1, op[0]); // 只是不画阴影
+        OverviewController.PageRects(page, frame with { ClosingWindows = null }, rects, op, active);
+        Assert.Equal(1, active[0]);
+    }
+
+    [Fact]
     public void A_window_flying_to_another_desktop_or_back_keeps_its_shadow()
     {
         var (c, _, t) = Opened();
@@ -624,6 +766,34 @@ public class WindowDragTests
         var all = OverviewScene.Build(full.Windows.Select(w => w with { IsMinimized = true }).ToList(), areas).Focus(_ => true, areas, minimizedShelf: true);
         var plain = OverviewScene.Build(full.Windows.Select(w => w with { IsMinimized = true }).ToList(), areas);
         Assert.Equal(plain.Slots[0].Tile, all.Slots[0].Tile);
+    }
+
+    [Fact]
+    public void App_view_follows_the_foreground_app_or_else_the_topmost_window()
+    {
+        // #22：前台不是总览里的窗口（点了桌面、任务栏）时按最上层没最小化的窗口；都最小化了（例如刚用中键显示过桌面）按最上层的窗口。
+        // 以前都最小化了就不筛选，应用窗口视图里是所有程序的窗口
+        var areas = new[] { new OverviewArea(Area, 1.5) };
+        OverviewScene Scene(params (bool Minimized, bool Foreground)[] ws) => OverviewScene.Build(
+            ws.Select((w, i) => new OverviewWindow(i + 1, "w", new RectD(100 + 50 * i, 100, 800, 600), w.Minimized, w.Foreground, 0, $"p{i + 1}")).ToList(),
+            areas);
+
+        Assert.Equal(2, Scene((false, false), (false, true), (false, false)).CurrentAppWindow()?.Id); // 前台
+        Assert.Equal(2, Scene((true, false), (false, false), (false, false)).CurrentAppWindow()?.Id); // 最上层没最小化的
+        Assert.Equal(1, Scene((true, false), (true, false)).CurrentAppWindow()?.Id); // 都最小化了：最上层的
+        Assert.Equal(3, Scene((false, false), (true, false), (false, false)).Without(0).CurrentAppWindow()?.Id); // 关掉的不算
+        Assert.Null(OverviewScene.Empty.CurrentAppWindow());
+
+        // 显示桌面后都最小化了：按显示桌面前最上层的窗口（系统里最小化窗口的层次已按最小化的先后打乱）
+        var shown = Scene((true, false), (true, false), (true, false));
+        Assert.Equal(3, shown.CurrentAppWindow([3, 1])?.Id);
+        Assert.Equal(1, shown.CurrentAppWindow([9])?.Id); // 记着的窗口已经不在了：按最上层的
+        Assert.Equal(2, Scene((true, false), (false, false)).CurrentAppWindow([1])?.Id); // 用户又打开了别的窗口：不看记着的
+
+        // 应用窗口视图里其他程序的窗口不算：选中的窗口都最小化时，前台标记还留在它们身上
+        var focused = Scene((false, true), (true, false)).Focus(w => w.Id == 2, areas);
+        Assert.True(focused.Windows[0].IsForeground);
+        Assert.Equal(2, focused.CurrentAppWindow()?.Id);
     }
 
     [Fact]

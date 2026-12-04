@@ -121,6 +121,31 @@ public static unsafe class WindowCatalog
         return false;
     }
 
+    /// <summary>窗口此刻的 DWM cloak 位（0 = 没有，或查不到）：1 = 应用自己隐藏（挂起的商店应用），2 = 外壳隐藏（其他虚拟桌面、正在关闭的商店应用），4 = 继承。</summary>
+    public static int CloakState(nint hwnd)
+    {
+        int cloaked = 0;
+        return Dwmapi.DwmGetWindowAttribute(hwnd, Dwmapi.DWMWA_CLOAKED, &cloaked, sizeof(int)) == 0 ? cloaked : 0;
+    }
+
+    /// <summary>
+    /// 跟 <paramref name="before"/>（先前读到的 <see cref="CloakState"/>）比多了 cloak 位、却还在当前虚拟桌面上：商店应用正在关闭
+    /// （外壳先 cloak 它，过一阵才隐藏、销毁）（UI 线程）。切换桌面后原桌面上的窗口也会多出外壳 cloak 位，那种不算。
+    /// 只看多出来的位：挂起的商店应用本来就是自己 cloak 的，照样收在总览里。
+    /// 查不到它在不在当前桌面（例如正在关闭的应用框架已不归任何桌面管）时算；虚拟桌面查询接口不可用时一律不算。
+    /// </summary>
+    public static bool NewlyCloakedOnCurrentDesktop(nint hwnd, int before)
+    {
+        if ((CloakState(hwnd) & ~before) == 0 || VirtualDesktops is not { } vdm) return false;
+        int hr = vdm.IsWindowOnCurrentVirtualDesktop(hwnd, out int on);
+        if (hr is RpcDisconnected or RpcServerUnavailable)
+        {
+            s_vdmTried = false; // Explorer 重启过：下次重新连接
+            return false;
+        }
+        return hr != 0 || on != 0;
+    }
+
     /// <summary>这个窗口是不是当前桌面上没最小化的普通窗口（<see cref="AnyRestoredWindow"/> 的单个判断）。</summary>
     public static bool IsRestoredAppWindow(nint hwnd, ICollection<nint>? ownWindows = null)
     {

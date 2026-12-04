@@ -168,6 +168,23 @@ public class OverviewControllerTests
     }
 
     [Fact]
+    public void Swiping_closed_over_a_window_waiting_to_close_gives_it_its_shadow_back()
+    {
+        // 点了关、没关掉（例如窗口里弹了确认）的窗口：指着它三指收起，它被选中，照常带着阴影飞回去（撤层那一刻与真实窗口一致）
+        var (c, _) = Create();
+        long t = Swipe(c, upMm: 25, releaseVelocity: 0, start: 0);
+        t += 5_000_000;
+        c.Sample(t);
+        c.CloseRequested(42);
+        c.CloseRequested(43);
+        c.SetHovered(42);
+
+        t = Swipe(c, upMm: -22, releaseVelocity: 0, start: t);
+        Assert.Equal(42, c.Sample(t + 50_000).EmphasizedWindow);
+        Assert.Equal(new long[] { 43 }, c.PendingCloses); // 别的由宿主看情况取消
+    }
+
+    [Fact]
     public void New_gesture_takes_over_a_running_animation_without_reshowing()
     {
         var (c, host) = Create();

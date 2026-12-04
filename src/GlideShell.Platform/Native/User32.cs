@@ -149,7 +149,7 @@ internal static unsafe partial class User32
     [LibraryImport("user32.dll")]
     public static partial nint DispatchMessageW(MSG* msg);
 
-    [LibraryImport("user32.dll")]
+    [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool PostMessageW(nint hwnd, uint msg, nint wParam, nint lParam);
 

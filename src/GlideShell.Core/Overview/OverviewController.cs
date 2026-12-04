@@ -85,10 +85,15 @@ public readonly record struct DesktopBarDragFrame(int Source, double X, double Y
 /// 在总览里关掉的窗口（<see cref="OverviewController.RemoveWindow"/>）原位缩小淡出：从关掉那一刻它所在的位置 <paramref name="From"/>
 /// 缩到 0.8 倍并淡出（临界阻尼弹簧，约半秒落定）。每个窗口按自己关掉的时刻 <paramref name="StartUs"/> 走，连着关几个窗口时同时淡出、
 /// 不用等上一个落定（以前要等，后关的窗口在这期间留着一个空缩略图和标题）。
+/// 一开始就变淡（约 150ms 淡完），不先停在不透明：窗口关掉时缩略图多半已经空了，或者只剩残留的一部分
+/// （Windows 终端留下一条黑色标题栏），停着不动就是一块残影（#20）。
 /// </summary>
 public readonly record struct ClosedWindowFade(long WindowId, RectD From, long StartUs)
 {
     private static readonly SpringParameters FadeSpring = new(0.3, 1.0);
+
+    /// <summary>弹簧进度到这里时完全透明（这个弹簧约 145ms 走到 0.8）。</summary>
+    private const double TransparentAt = 0.8;
 
     /// <summary>这一刻是否已经落定（缩小淡出完了）。</summary>
     public bool IsSettledAt(long hostUs) => new SpringAnimation(FadeSpring, 0, 1, 0, StartUs).Sample(hostUs).Settled;
@@ -97,7 +102,7 @@ public readonly record struct ClosedWindowFade(long WindowId, RectD From, long S
     public (RectD Rect, double Opacity) At(long hostUs)
     {
         double p = Math.Clamp(new SpringAnimation(FadeSpring, 0, 1, 0, StartUs).Sample(hostUs).Value, 0, 1);
-        return (RectD.Lerp(From, From.ScaleAroundCenter(0.8), p), 1 - OverviewVisuals.SmoothStep(0.55, 1, p));
+        return (RectD.Lerp(From, From.ScaleAroundCenter(0.8), p), 1 - OverviewVisuals.SmoothStep(0, TransparentAt, p));
     }
 }
 
@@ -129,6 +134,10 @@ public readonly record struct WindowRemoval(bool Retry, IReadOnlyList<RemovedPag
 /// 在总览里关掉的窗口的淡出（它们已移出场景，按窗口 id 对应；null = 没有），按 <paramref name="TimeUs"/> 取样。
 /// 淡出途中不画阴影，见 <see cref="OverviewController.ActiveShadowWeights"/>（#20）。
 /// </param>
+/// <param name="ClosingWindows">
+/// 在总览里点了关、还没发现关掉的窗口（null = 没有）：已经不画阴影——程序收到关闭命令后几毫秒就可能隐藏窗口，
+/// 发现之前缩略图已经空了，阴影照画就露出垫在窗口下面的阴影图（#20）。
+/// </param>
 /// <param name="TimeUs">这一帧的时间（主机时钟，微秒）。</param>
 public readonly record struct OverviewFrame(
     double Progress,
@@ -148,6 +157,7 @@ public readonly record struct OverviewFrame(
     double DragReturn = -1,
     DesktopBarDragFrame? DesktopDrag = null,
     ClosedWindowFade[]? ClosedWindows = null,
+    long[]? ClosingWindows = null,
     long TimeUs = 0)
 {
     /// <summary>有窗口在拖动或放下途中（标题、悬停框不画）。</summary>
@@ -175,6 +185,15 @@ public readonly record struct OverviewFrame(
             for (int k = fades.Length - 1; k >= 0; k--)
                 if (fades[k].WindowId == windowId) return fades[k];
         return null;
+    }
+
+    /// <summary>窗口 <paramref name="windowId"/> 在总览里点了关、还在等它关掉（零分配）。</summary>
+    public bool IsClosing(long windowId)
+    {
+        if (ClosingWindows is { } closing)
+            foreach (long id in closing)
+                if (id == windowId) return true;
+        return false;
     }
 }
 
@@ -229,6 +248,7 @@ public sealed class OverviewController : IGestureTarget
     private RectD _dropFrom;
     private RectD? _dropInto; // 放到别的桌面：飞到这里并淡出；null = 飞回原位
     private ClosedWindowFade[] _closedFades = []; // 在总览里关掉、在原位淡出的窗口（UI 线程整体替换，渲染线程取样）
+    private long[] _closeRequested = []; // 在总览里点了关、还没发现关掉的窗口：不画阴影（UI 线程整体替换，渲染线程取样）
 
     // 拖动桌面缩略图（UI 线程改；渲染线程取样）。_desktopDragSource ≥ 0 ⇔ _desktopStage ≠ None
     private DesktopDragStage _desktopStage;
@@ -759,6 +779,39 @@ public sealed class OverviewController : IGestureTarget
     }
 
     /// <summary>
+    /// 宿主给窗口 <paramref name="windowId"/> 发了关闭命令（UI 线程）：从这一刻起它不画阴影（<see cref="OverviewFrame.ClosingWindows"/>），
+    /// 直到发现它关掉了（<see cref="RemoveWindow"/>）、关闭被取消（<see cref="CloseCancelled"/>）或者总览收起。
+    /// 程序收到关闭命令后几毫秒就可能隐藏窗口（实测控制台窗口约 15ms、Windows 终端约 26ms），比宿主发现得早：
+    /// 这期间缩略图已经空了，阴影照画就露出垫在窗口下面的那部分阴影图（#20）。
+    /// </summary>
+    public void CloseRequested(long windowId)
+    {
+        lock (_gate)
+        {
+            if (!_visible || Array.IndexOf(_closeRequested, windowId) >= 0) return;
+            _closeRequested = [.. _closeRequested, windowId]; // 整体替换（渲染线程拿着的那份不变）
+        }
+    }
+
+    /// <summary>窗口 <paramref name="windowId"/> 没有关掉（弹出了「是否保存」之类的对话框、或者迟迟不关）：照常画阴影（UI 线程）。</summary>
+    public void CloseCancelled(long windowId)
+    {
+        lock (_gate) ForgetCloseRequest(windowId);
+    }
+
+    /// <summary>点了关、还没发现关掉的窗口（<see cref="CloseRequested"/>）。数组只整体替换、不会被改，可以直接遍历。</summary>
+    public long[] PendingCloses
+    {
+        get { lock (_gate) return _closeRequested; }
+    }
+
+    /// <summary>锁内：不再把它当成正在关的窗口。</summary>
+    private void ForgetCloseRequest(long windowId)
+    {
+        if (Array.IndexOf(_closeRequested, windowId) >= 0) _closeRequested = [.. _closeRequested.Where(id => id != windowId)];
+    }
+
+    /// <summary>
     /// 窗口 <paramref name="windowId"/> 已经关掉（总览里点了关闭按钮）：马上从各页移走它（UI 线程）。
     /// <list type="bullet">
     /// <item>当前页：在原位缩小淡出（<see cref="ClosedWindowFade"/>），其余窗口从此刻画面上的位置补位；正在补位时接着原来的势头走，不顿一下。
@@ -781,9 +834,14 @@ public sealed class OverviewController : IGestureTarget
             bool here = index >= 0 && !scene.IsRemoved(index), elsewhere = false;
             for (int k = 0; k < pages.Count && !elsewhere; k++)
                 elsewhere = k != current && pages[k].IndexOf(windowId) is int j and >= 0 && pages[k].IsPresent(j);
-            if (!here && !elsewhere) return default; // 早已移走，或者不在场景里：不用再试
+            if (!here && !elsewhere)
+            {
+                ForgetCloseRequest(windowId);
+                return default; // 早已移走，或者不在场景里：不用再试
+            }
             if (_drag != DragStage.None || _pagerTracking || (current >= 0 && Math.Abs(_pager.Peek(hostUs) - current) > 0.01))
-                return new WindowRemoval(true, null, null);
+                return new WindowRemoval(true, null, null); // 等着重试的这段时间照样不画阴影
+            ForgetCloseRequest(windowId); // 之后按淡出画（同样不画阴影）
 
             var removed = new List<RemovedPage>();
             OverviewScene? after = null;
@@ -995,6 +1053,7 @@ public sealed class OverviewController : IGestureTarget
                 {
                     _mode = open!.Value;
                     _visible = true;
+                    _closeRequested = [];
                     _prewarming = false;
                     show = true;
                     if (restore) _transition.SnapTo(1); // 窗口此刻都在屏幕外：从「完全展开」往回拉
@@ -1049,6 +1108,7 @@ public sealed class OverviewController : IGestureTarget
                     _focusTarget = _closingGesture ? _hovered : null;
                     closing = true;
                     focus = _focusTarget;
+                    if (focus is { } f) ForgetCloseRequest(f); // 选中的窗口照常带着阴影飞回去（见 Close）
                 }
             }
             _closingGesture = false;
@@ -1085,6 +1145,7 @@ public sealed class OverviewController : IGestureTarget
                 // 动画等覆盖层真正显示出来（OnShown）再开始，否则预热的那几十毫秒会吃掉动画开头
                 _mode = mode;
                 _visible = true;
+                _closeRequested = [];
                 _openPending = true;
                 _openTarget = 1;
                 show = true;
@@ -1112,6 +1173,7 @@ public sealed class OverviewController : IGestureTarget
             if (_visible) return;
             _mode = OverviewMode.Desktop;
             _visible = true;
+            _closeRequested = [];
             _openPending = true;
             _focusTarget = null;
             _openTarget = restore ? 0 : 1;
@@ -1145,6 +1207,7 @@ public sealed class OverviewController : IGestureTarget
             _visible = false;
             _tracking = false;
             _focusTarget = null;
+            _closeRequested = [];
             _transition.SnapTo(0);
             _bar.SnapTo(0);
         }
@@ -1165,6 +1228,8 @@ public sealed class OverviewController : IGestureTarget
                 _drop.AnimateTo(1, hostUs);
             }
             _focusTarget = focusWindowId;
+            // 点了关、没关掉的窗口（例如窗口里弹了确认）被点来回答：收起时照常带着阴影飞回去，撤层那一刻与真实窗口一致
+            if (focusWindowId is { } focus) ForgetCloseRequest(focus);
             _transition.AnimateTo(0, hostUs);
             if (_page >= 0) _pager.SnapTo(_page);
             if (_bar.Target != 0) _bar.AnimateTo(0, hostUs);
@@ -1194,10 +1259,12 @@ public sealed class OverviewController : IGestureTarget
         DesktopBarDragFrame? desktopDrag = null;
         bool reorderSettled = false;
         ClosedWindowFade[] closed;
+        long[] closing;
         lock (_gate)
         {
             closed = _closedFades; // 撤层前先取：撤层那一帧还按淡出画（与放下一样）
             if (closed.Length > 0 && AllSettled(closed, hostUs)) _closedFades = []; // 都淡出完了就不再留着（这一帧还按它们画）
+            closing = _closeRequested;
             zoomDesktop = _zoomDesktop;
             if (_desktopStage != DesktopDragStage.None && _desktopMotion is { } motion)
             {
@@ -1251,6 +1318,7 @@ public sealed class OverviewController : IGestureTarget
                     _zoom.SnapTo(0);
                     _drag = DragStage.None;
                     _closedFades = [];
+                    _closeRequested = [];
                     _relayout.SnapTo(1);
                 }
             }
@@ -1265,6 +1333,7 @@ public sealed class OverviewController : IGestureTarget
                     _bar.SnapTo(0);
                     _drag = DragStage.None;
                     _closedFades = [];
+                    _closeRequested = [];
                     _relayout.SnapTo(1);
                 }
                 else if (s.Value >= 1 - SettleEpsilon)
@@ -1285,12 +1354,13 @@ public sealed class OverviewController : IGestureTarget
         if (reorderSettled) _host.DesktopReorderSettled();
         return new OverviewFrame(s.Value, OverviewVisuals.BackdropOpacity(s.Value), OverviewVisuals.LabelOpacity(s.Value),
             s.Phase, visible, emphasized, bar.Value, zoomDesktop, zoomDesktop >= 0 ? zoom.Value : 0, _page >= 0 ? pager.Value : 0,
-            relayout.Value, dragIndex, dragRect, dragOpacity, dragReturn, desktopDrag, closed.Length > 0 ? closed : null, hostUs);
+            relayout.Value, dragIndex, dragRect, dragOpacity, dragReturn, desktopDrag, closed.Length > 0 ? closed : null,
+            closing.Length > 0 ? closing : null, hostUs);
     }
 
     /// <summary>
     /// 按帧计算每个窗口用「活动阴影」的权重（零分配）：原前台窗口是活动的；收起时被强调（要成为前台）的窗口随进度逐渐接过来。
-    /// 在总览里关掉、正在原位淡出的窗口是 <see cref="WindowShadow.None"/>：不画阴影（#20）。
+    /// 在总览里点了关、还在等它关掉的窗口，以及关掉后正在原位淡出的窗口，是 <see cref="WindowShadow.None"/>：不画阴影（#20）。
     /// </summary>
     public static void ActiveShadowWeights(OverviewScene scene, in OverviewFrame frame, Span<double> dest)
     {
@@ -1298,7 +1368,8 @@ public sealed class OverviewController : IGestureTarget
         for (int i = 0; i < scene.Count; i++)
         {
             var w = scene.Windows[i];
-            dest[i] = scene.IsRemoved(i) && frame.ClosedFadeOf(w.Id) is { } closed && !closed.IsSettledAt(frame.TimeUs)
+            bool removed = scene.IsRemoved(i);
+            dest[i] = (!removed && frame.IsClosing(w.Id)) || (removed && frame.ClosedFadeOf(w.Id) is { } closed && !closed.IsSettledAt(frame.TimeUs))
                 ? WindowShadow.None
                 : WindowShadow.ActiveWeight(w.IsForeground, target == w.Id, target is not null, frame.Progress);
         }
@@ -1458,7 +1529,10 @@ public sealed class OverviewController : IGestureTarget
         if (changed >= 0) _host.PageChanged(changed); // 松手就切真实桌面（不等动画），总览留在新桌面上
     }
 
-    /// <summary>非当前页的窗口（渲染线程，零分配）：总是在平铺位、不透明（翻页时它们已经展开好了），随放大进入别的桌面淡出。</summary>
+    /// <summary>
+    /// 非当前页的窗口（渲染线程，零分配）：总是在平铺位、不透明（翻页时它们已经展开好了），随放大进入别的桌面淡出。
+    /// 点了关、还在等它关掉的窗口不画阴影：点了关马上翻页时，移走要等翻页停下，离开的那一页还在滑动（#20）。
+    /// </summary>
     public static void PageRects(OverviewScene scene, in OverviewFrame frame, Span<RectD> dest, Span<double> opacity, Span<double> active)
     {
         double fade = 1 - Math.Clamp(frame.Zoom, 0, 1);
@@ -1467,7 +1541,8 @@ public sealed class OverviewController : IGestureTarget
             var w = scene.Windows[i];
             (dest[i], opacity[i]) = OverviewVisuals.SceneWindow(w, scene.Tile(i, frame.BarExpansion), 1, false);
             opacity[i] *= scene.IsRemoved(i) ? 0 : fade;
-            active[i] = w.IsForeground ? 1 : 0; // 宿主把各桌面最上层的窗口标成前台：换到那一页再收起时它会被激活
+            // 宿主把各桌面最上层的窗口标成前台：换到那一页再收起时它会被激活
+            active[i] = frame.IsClosing(w.Id) ? WindowShadow.None : w.IsForeground ? 1 : 0;
         }
     }
 

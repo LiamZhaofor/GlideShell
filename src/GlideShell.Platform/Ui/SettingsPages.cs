@@ -76,7 +76,9 @@ public sealed partial class SettingsWindow
         b.Y += 2 * (h + gap);
         b.Card("homemouse", Icons.Mouse, T("鼠标"), _model.MouseButton == MouseDragButton.None
             ? T("没有开启按键手势")
-            : F("按住{0}拖动：左右切换桌面，上拉总览，下拉应用窗口", ButtonName(_model.MouseButton)),
+            : _model.AppWindows
+                ? F("按住{0}拖动：左右切换桌面，上拉总览，下拉应用窗口", ButtonName(_model.MouseButton))
+                : F("按住{0}拖动：左右切换桌面，上拉总览", ButtonName(_model.MouseButton)),
             Button("goMouse", T("设置"), () => Page = 3), b.ButtonWidthDip(T("设置")));
         b.Gap(6);
         b.Paragraph(T("小提示：在窗口总览里点某个窗口下面的标题，可以只看这个程序的窗口；三指左右滑可以在窗口之间切换。"), "tip");
@@ -165,7 +167,7 @@ public sealed partial class SettingsWindow
     {
         b.Paragraph(T("窗口总览把所有窗口平铺开（像 Mac 的调度中心）：顶部是各个虚拟桌面，点窗口切过去，拖窗口到上面的桌面就移过去。"));
         b.Section(T("窗口总览"));
-        b.Card("appWindows", Icons.Apps, T("只看当前程序的窗口"), T("没打开总览时三指下滑：只平铺当前程序的窗口（像 Mac 的 App Exposé）"),
+        b.Card("appWindows", Icons.Apps, T("只看当前程序的窗口"), T("没打开总览时，触摸板下滑或按住鼠标键往下拖：只平铺当前程序的窗口（像 Mac 的 App Exposé）。往上始终是所有窗口"),
             Toggle("appWindowsT", () => _model.AppWindows, v => _model = _model with { AppWindows = v }), 96);
         b.Card("groupByApp", Icons.ViewAll, T("同一程序的窗口排在一起"), T("默认按窗口原来的位置就近排"),
             Toggle("groupByAppT", () => _model.GroupByApp, v => _model = _model with { GroupByApp = v }), 96);
@@ -241,7 +243,9 @@ public sealed partial class SettingsWindow
     private void MousePage(PageBuilder b)
     {
         b.Section(T("按住鼠标键拖动"));
-        b.Paragraph(T("像 Mac Mouse Fix 一样：按住一个鼠标键拖动，左右切换桌面（桌面跟着指针走），上拉打开总览，下拉只看当前程序的窗口。只点一下仍是这个键原来的功能。"));
+        b.Paragraph(_model.AppWindows
+            ? T("像 Mac Mouse Fix 一样：按住一个鼠标键拖动，左右切换桌面（桌面跟着指针走），上拉打开总览，下拉只看当前程序的窗口。只点一下仍是这个键原来的功能。")
+            : T("像 Mac Mouse Fix 一样：按住一个鼠标键拖动，左右切换桌面（桌面跟着指针走），上拉打开总览。只点一下仍是这个键原来的功能。"));
         var buttons = SettingsModel.MouseButtonChoices;
         b.Card("mouseButton", Icons.Mouse, T("按住的键"), T("侧键一般在鼠标左侧拇指的位置。开着时移动鼠标会占一点 CPU（回报率越高越多），不用就选「不使用」"),
             new Item(ItemKind.Dropdown, "mouseButtonD")

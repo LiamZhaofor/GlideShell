@@ -681,7 +681,7 @@ internal sealed unsafe partial class SharedThumbnailLayer : IThumbnailLayer
                 }
 
                 // 阴影图覆盖窗口四周 MarginPx，按 Downscale 缩小存储：缩放 = 窗口缩放 × Downscale，左上角再往外挪 MarginPx
-                // 权重为 WindowShadow.None（总览里关掉、正在淡出的窗口）：不画阴影，否则缩略图空了以后垫在下面的阴影图会露出来（#20）
+                // 权重为 WindowShadow.None（总览里点了关、还在等它关掉或正在淡出的窗口）：不画阴影，否则缩略图空了以后垫在下面的阴影图会露出来（#20）
                 double weight = e.SceneIndex < sceneActive.Length ? sceneActive[e.SceneIndex] : 0;
                 double shadow = weight < 0 ? 0 : opacity, active = Math.Clamp(weight, 0, 1);
                 ApplyShadow(e.Inactive, shadow * (1 - active));
