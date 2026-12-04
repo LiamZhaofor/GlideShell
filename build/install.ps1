@@ -71,10 +71,11 @@ function Invoke-GlideShell([string]$exe, [string]$argument) {
     return $p.ExitCode
 }
 
-# --quit 只等主进程；看门狗子进程（同一个 exe）随后自行退出，等它放开文件
+# --quit 只等主进程；看门狗子进程（同一个 exe）随后自行退出，等它放开文件。
+# 普通权限读不到 UIAccess 版进程的路径（Path 为空），按路径找不到它们：读不到路径的也等，否则复制时 exe 可能还被占着
 function Wait-Released([string]$path) {
     $deadline = (Get-Date).AddSeconds(5)
-    while ((Get-Process GlideShell -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $path }) -and (Get-Date) -lt $deadline) {
+    while ((Get-Process GlideShell -ErrorAction SilentlyContinue | Where-Object { -not $_.Path -or $_.Path -eq $path }) -and (Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 100
     }
 }
