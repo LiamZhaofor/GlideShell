@@ -139,6 +139,10 @@ public readonly record struct WindowRemoval(bool Retry, IReadOnlyList<RemovedPag
 /// 发现之前缩略图已经空了，阴影照画就露出垫在窗口下面的阴影图（#20）。
 /// </param>
 /// <param name="TimeUs">这一帧的时间（主机时钟，微秒）。</param>
+/// <param name="BarPinned">
+/// 桌面条一直展开（<see cref="DesktopBarStyle.Expanded"/>，#15）：窗口区域本来就排在整条下面，展开时窗口不往下缩，
+/// 标题、关闭按钮、中键关窗照常（<see cref="BarReveal"/> 为 0）。
+/// </param>
 public readonly record struct OverviewFrame(
     double Progress,
     double BackdropOpacity,
@@ -158,18 +162,25 @@ public readonly record struct OverviewFrame(
     DesktopBarDragFrame? DesktopDrag = null,
     ClosedWindowFade[]? ClosedWindows = null,
     long[]? ClosingWindows = null,
-    long TimeUs = 0)
+    long TimeUs = 0,
+    bool BarPinned = false)
 {
     /// <summary>有窗口在拖动或放下途中（标题、悬停框不画）。</summary>
     public bool Dragging => DragIndex >= 0;
 
     /// <summary>
-    /// 这一帧能不能用中键 / 右键点窗口卡片关窗：展开到标题显出来了、桌面条收起、没在放大进入别的桌面、没在翻页、没有拖动中的窗口，
-    /// 也不是显示桌面（<paramref name="page"/>：当前页的桌面下标，不分页为 -1）。
+    /// 桌面条因为指针移上去而展开的程度（0 ~ 1）：窗口区域随它往下缩，标题、关闭按钮先收起，后台程序栏变淡。
+    /// 一直展开的桌面条不算（<see cref="BarPinned"/>）。
+    /// </summary>
+    public double BarReveal => BarPinned ? 0 : BarExpansion;
+
+    /// <summary>
+    /// 这一帧能不能用中键 / 右键点窗口卡片关窗：展开到标题显出来了、桌面条收起（一直展开的不算）、没在放大进入别的桌面、没在翻页、
+    /// 没有拖动中的窗口，也不是显示桌面（<paramref name="page"/>：当前页的桌面下标，不分页为 -1）。
     /// 补位途中（<see cref="Relayout"/> &lt; 1，例如刚关掉一个、其余窗口还在移过去）也可以：按卡片此刻画在哪里命中。
     /// </summary>
     public bool CardsClickable(int page, OverviewMode mode) =>
-        LabelOpacity >= 0.5 && BarExpansion < 0.02 && ZoomDesktop < 0 && (page < 0 || Math.Abs(PagePosition - page) < 0.01) && !Dragging &&
+        LabelOpacity >= 0.5 && BarReveal < 0.02 && ZoomDesktop < 0 && (page < 0 || Math.Abs(PagePosition - page) < 0.01) && !Dragging &&
         mode != OverviewMode.Desktop;
 
     /// <summary>
@@ -378,13 +389,36 @@ public sealed class OverviewController : IGestureTarget
     public void SetDesktops(DesktopBarState desktops) => _desktops = desktops;
 
     /// <summary>某时刻桌面条的展开程度（只读，UI 线程命中测试用）。</summary>
-    public double BarExpansionAt(long hostUs) => _bar.Peek(hostUs);
+    public double BarExpansionAt(long hostUs) => BarAt(hostUs);
 
-    /// <summary>指针进入 / 离开桌面条（UI 线程）。只在完全展开、没有在收起或放大进入桌面时展开；离开时总是收回。</summary>
+    /// <summary>
+    /// 桌面条此刻的展开程度：一直展开的样式（#15）跟着总览的展开进度走（随总览一起展开、收起，手势里也跟手），
+    /// 其余样式按悬停的弹簧。
+    /// </summary>
+    private double BarAt(long hostUs) => EffectiveBar(_desktops.Style, _bar.Peek(hostUs), _transition.Peek(hostUs));
+
+    private static double EffectiveBar(DesktopBarStyle style, double hover, double progress)
+        => style == DesktopBarStyle.Expanded ? Math.Clamp(progress, 0, 1) : hover;
+
+    /// <summary>
+    /// 收在顶边的桌面条（<see cref="DesktopBarStyle.Hidden"/>）正在展开或已经展开（指针碰到过顶边）：判断指针还在不在桌面条上时按展开后的整条算，
+    /// 否则刚开始展开那一下只有顶边上很窄一条，指针跟着往下移就会又收回去。
+    /// 其余样式照旧按此刻展开到哪里算（桌面名那一排展开途中指针移到下面的窗口上，桌面条收回，与以前一样）。
+    /// </summary>
+    public bool BarOpening
+    {
+        get { lock (_gate) return _desktops.Style == DesktopBarStyle.Hidden && _desktops.Count > 0 && _bar.Target >= 1; }
+    }
+
+    /// <summary>
+    /// 指针进入 / 离开桌面条（UI 线程）。只在完全展开、没有在收起或放大进入桌面时展开；离开时总是收回。
+    /// 一直展开的样式不随悬停变化。
+    /// </summary>
     public void SetBarHovered(bool hovered, long hostUs)
     {
         lock (_gate)
         {
+            if (_desktops.Style == DesktopBarStyle.Expanded) return;
             if (hovered && (!_visible || _tracking || _zoomDesktop >= 0 || _transition.Target < 1 - SettleEpsilon || _desktops.Count == 0)) return;
             if (_bar.Target == (hovered ? 1 : 0)) return;
             _bar.AnimateTo(hovered ? 1 : 0, hostUs);
@@ -427,7 +461,7 @@ public sealed class OverviewController : IGestureTarget
         lock (_gate)
         {
             if (!_visible || _mode != OverviewMode.All || _tracking || _pagerTracking || _zoomDesktop >= 0 || _drag != DragStage.None ||
-                _desktopDragSource >= 0 || index < 0 || index >= _desktops.Count || thumb.IsEmpty || _bar.Peek(hostUs) < 0.5) return false;
+                _desktopDragSource >= 0 || index < 0 || index >= _desktops.Count || thumb.IsEmpty || BarAt(hostUs) < 0.5) return false;
             if (_transition.Target < 1 - SettleEpsilon || _transition.Peek(hostUs) < 1 - 0.02) return false;
             if (_page >= 0 && Math.Abs(_pager.Peek(hostUs) - _page) > 0.01) return false;
             _desktopDragSource = _desktopDragTarget = index;
@@ -606,7 +640,7 @@ public sealed class OverviewController : IGestureTarget
             var scene = Scene;
             int index = scene.IndexOf(windowId);
             if (index < 0 || scene.IsRemoved(index)) return false;
-            var tile = scene.Tile(index, _bar.Peek(hostUs), _relayout.Peek(hostUs));
+            var tile = scene.Tile(index, BarAt(hostUs), _relayout.Peek(hostUs));
             _drag = DragStage.Dragging;
             _dragIndex = index;
             _dragX = x;
@@ -731,7 +765,7 @@ public sealed class OverviewController : IGestureTarget
         lock (_gate)
         {
             var scene = Scene;
-            double progress = _transition.Peek(hostUs), bar = _bar.Peek(hostUs);
+            double progress = _transition.Peek(hostUs), bar = BarAt(hostUs);
             int index = scene.HitTest(x, y, progress, bar, _relayout.Peek(hostUs));
             if (index < 0) return null;
             long id = scene.Windows[index].Id;
@@ -771,7 +805,7 @@ public sealed class OverviewController : IGestureTarget
         {
             var scene = Scene;
             double relayout = _relayout.Peek(hostUs);
-            int index = scene.HitTest(x, y, _transition.Peek(hostUs), _bar.Peek(hostUs), relayout);
+            int index = scene.HitTest(x, y, _transition.Peek(hostUs), BarAt(hostUs), relayout);
             if (index >= 0) return (scene.Windows[index].Id, null);
             int label = scene.LabelHitTest(x, y, relayout);
             return (null, label >= 0 ? scene.Windows[label].Id : null);
@@ -850,7 +884,7 @@ public sealed class OverviewController : IGestureTarget
                 if (scene.IsPresent(index))
                 {
                     var (relayout, velocity) = RelayoutMotion(hostUs);
-                    var tile = scene.Tile(index, _bar.Peek(hostUs), relayout);
+                    var tile = scene.Tile(index, BarAt(hostUs), relayout);
                     // 整体替换（渲染线程拿着的那份不变）；落定了的不再留着
                     _closedFades = [.. _closedFades.Where(f => f.WindowId != windowId && !f.IsSettledAt(hostUs)), new ClosedWindowFade(windowId, tile, hostUs)];
                     after = scene.Without(index, relayout);
@@ -1248,6 +1282,7 @@ public sealed class OverviewController : IGestureTarget
         var relayout = _relayout.Sample(hostUs);
         var shrink = _dragShrink.Sample(hostUs);
         var drop = _drop.Sample(hostUs);
+        var barStyle = _desktops.Style; // 只读一次：展开程度与 BarPinned 按同一个样子算
         bool hide = false, activate = false; // 落定后的宿主回调在锁外发出；不用委托，渲染线程零分配
         long? focus = null;
         bool visible;
@@ -1353,9 +1388,9 @@ public sealed class OverviewController : IGestureTarget
         else if (activate) _host.Activate();
         if (reorderSettled) _host.DesktopReorderSettled();
         return new OverviewFrame(s.Value, OverviewVisuals.BackdropOpacity(s.Value), OverviewVisuals.LabelOpacity(s.Value),
-            s.Phase, visible, emphasized, bar.Value, zoomDesktop, zoomDesktop >= 0 ? zoom.Value : 0, _page >= 0 ? pager.Value : 0,
+            s.Phase, visible, emphasized, EffectiveBar(barStyle, bar.Value, s.Value), zoomDesktop, zoomDesktop >= 0 ? zoom.Value : 0, _page >= 0 ? pager.Value : 0,
             relayout.Value, dragIndex, dragRect, dragOpacity, dragReturn, desktopDrag, closed.Length > 0 ? closed : null,
-            closing.Length > 0 ? closing : null, hostUs);
+            closing.Length > 0 ? closing : null, hostUs, barStyle == DesktopBarStyle.Expanded);
     }
 
     /// <summary>

@@ -37,11 +37,11 @@ Most native Windows multi-finger gestures work as "recognize a gesture → play 
 
 ## Install
 
-Download `GlideShell-2.5.2-win-x64-Setup.exe` from [Releases](https://github.com/LiamZhaofor/GlideShell/releases) and double-click it. No unzipping, no administrator rights.
+Download `GlideShell-2.6.0-win-x64-Setup.exe` from [Releases](https://github.com/LiamZhaofor/GlideShell/releases) and double-click it. No unzipping, no administrator rights.
 
 - The app is installed to `%LOCALAPPDATA%\Programs\GlideShell`; the installer lets you choose whether to add a Start menu entry and startup at sign-in.
 - To uninstall, go to Settings → Apps → Installed apps → GlideShell → Uninstall. It also exits the app first and confirms the system gestures have been restored before removing it.
-- A `GlideShell-2.5.2-win-x64.zip` (extract it and double-click **Install.cmd**) is also available. It installs exactly the same thing, and the two paths upgrade over each other; the scripts live in `build/install.ps1` and `build/uninstall.ps1` if you'd rather not use an installer. `uninstall.ps1 -Purge` removes settings and logs as well.
+- A `GlideShell-2.6.0-win-x64.zip` (extract it and double-click **Install.cmd**) is also available. It installs exactly the same thing, and the two paths upgrade over each other; the scripts live in `build/install.ps1` and `build/uninstall.ps1` if you'd rather not use an installer. `uninstall.ps1 -Purge` removes settings and logs as well.
 - The app is not code-signed, so Windows may warn that it "can't verify the publisher" the first time it runs.
 
 Upgrading:
@@ -71,10 +71,11 @@ Once running, GlideShell sits in the notification area of the taskbar. It only t
   - A three-finger swipe up closes it, and clicking a window switches to it. This view has no desktop strip.
   - Clicking the title row under a window (app icon + title) toggles between the overview and that app's windows view without closing either.
 - **Desktop strip and paging**
-  - With two or more virtual desktops, the desktop strip sits at the top. Hover to expand it into thumbnails; click another desktop to switch to it, or click the current one to close the overview.
+  - With two or more virtual desktops, the desktop strip sits at the top. Hover to expand it into thumbnails; click another desktop to switch to it, or click the current one to close the overview. A setting ("Always show desktop previews") keeps it expanded, with the windows arranged below it.
+  - With only one desktop, the strip is tucked away at the top edge and the windows still use the whole screen. Touch the top edge with the pointer (or drag a window upward) to bring it out, then click "+" or drop a window on "+" to create a desktop.
   - A four-finger left/right swipe keeps you in the overview while the window area slides to the neighboring desktop's page, as in Mission Control. Release past halfway to switch, otherwise it springs back. If you close the overview after paging, windows fly back to their real positions on the new desktop.
   - The "+" at the end of the strip adds a desktop at the end without switching to it.
-  - Hovering a desktop shows an "×" to the right of its name. Click it to remove that desktop; its windows merge into the desktop on its left. If you remove the current desktop, the overview zooms into the desktop it merged into and then closes.
+  - Hovering a desktop shows an "×" to the right of its name. Click it to remove that desktop; its windows merge into the desktop on its left. When "Middle-click a window" is set to "Close the window" (the default), middle-clicking a desktop removes it too, and the same goes for right-clicking. If you remove the current desktop, the overview zooms into the desktop it merged into and then closes.
 - **Window actions**
   - Hovering a window shows a close button in its top-left corner. Click it to close the window, and the others reflow to fill the gap.
   - If the app pops up a dialog such as "Save changes?", the overview closes and switches to it.

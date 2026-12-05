@@ -53,6 +53,21 @@ public class SettingsModelTests
     }
 
     [Fact]
+    public void Always_expanded_desktop_bar_is_off_by_default_and_round_trips()
+    {
+        var config = new GlideShellConfig();
+        Assert.False(config.Overview.ExpandDesktopBar);
+        Assert.False(SettingsModel.FromConfig(config).ExpandDesktopBar);
+
+        var (saved, problems) = (SettingsModel.FromConfig(config) with { ExpandDesktopBar = true }).ApplyTo(config);
+        Assert.Empty(problems);
+        Assert.True(saved.Overview.ExpandDesktopBar);
+        Assert.True(SettingsModel.FromConfig(saved).ExpandDesktopBar);
+        Assert.True(ConfigStore.Parse(ConfigStore.Serialize(saved)).Config.Overview.ExpandDesktopBar);
+        Assert.True(ConfigStore.Parse("""{ "overview": { "expandDesktopBar": true } }""").Config.Overview.ExpandDesktopBar);
+    }
+
+    [Fact]
     public void Update_check_is_on_by_default_and_round_trips()
     {
         var config = new GlideShellConfig();

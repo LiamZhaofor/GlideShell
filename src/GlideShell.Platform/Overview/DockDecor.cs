@@ -293,7 +293,7 @@ internal sealed unsafe class DockDecor
         // 升起的程度 = 总览展开进度 × 栏自己的出现程度（进度的回弹也照样传过来，与窗口同步）
         double rise = _retracted ? 0 : Math.Clamp(frame.Progress, 0, 1.15) * _appear;
         double dy = Math.Round((1 - rise) * g.HiddenOffset);
-        double a = Math.Clamp(rise * 3, 0, 1) * (1 - Math.Clamp(frame.Zoom, 0, 1)) * (1 - 0.5 * Math.Clamp(frame.BarExpansion, 0, 1));
+        double a = Math.Clamp(rise * 3, 0, 1) * (1 - Math.Clamp(frame.Zoom, 0, 1)) * (1 - 0.5 * Math.Clamp(frame.BarReveal, 0, 1));
         if (_retracted) a = 0;
         var origin = g.Area;
         int hover = rise > 0.97 ? _hover : -1;

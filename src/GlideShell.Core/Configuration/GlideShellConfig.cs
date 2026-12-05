@@ -41,6 +41,12 @@ public sealed record OverviewConfig
     public bool GroupByApp { get; set; }
 
     /// <summary>
+    /// 总览顶部的桌面条一直展开成各桌面的缩略图（#15），窗口排在它下面；默认平时只显示桌面名，指针移上去才展开（macOS 调度中心）。
+    /// 只在有两个以上桌面时生效：只有一个桌面时桌面条照旧收在顶边，指针碰到顶边才展开。
+    /// </summary>
+    public bool ExpandDesktopBar { get; set; }
+
+    /// <summary>
     /// 总览底部显示后台程序：此刻在托盘里、没有可见窗口的程序（关到托盘的微信、Steam，Tailscale 这类托盘工具）。
     /// 点有主窗口的打开它的窗口，点托盘工具弹出它的托盘菜单；右键都是托盘菜单。
     /// </summary>

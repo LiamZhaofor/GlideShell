@@ -125,6 +125,7 @@ public class DesktopBarTests
     {
         var (c, _, t) = Opened();
         c.SetBarHovered(true, t);
+        Assert.False(c.BarOpening); // 桌面名那一排：指针在不在条上仍按此刻展开到哪里算（与以前一样）
         Assert.Equal(1, c.Sample(t + 2_000_000).BarExpansion, 3);
         c.SetBarHovered(false, t + 2_000_000);
         Assert.Equal(0, c.Sample(t + 4_000_000).BarExpansion, 3);
@@ -721,5 +722,165 @@ public class DesktopBarTests
         OverviewController.WindowRects(scene, new OverviewFrame(1, 0, 0, default, true, null, 1, 2, 0.75), rects, opacity);
         Assert.Equal(0.25, opacity[0], 6);
         Assert.Equal(scene.Tile(0, 1), rects[0]);
+    }
+
+    // ---------- 收在顶边（只有一个桌面，#23）与一直展开（#15） ----------
+
+    private static void AssertClose(RectD expected, RectD actual)
+    {
+        Assert.Equal(expected.Left, actual.Left, 6);
+        Assert.Equal(expected.Top, actual.Top, 6);
+        Assert.Equal(expected.Right, actual.Right, 6);
+        Assert.Equal(expected.Bottom, actual.Bottom, 6);
+    }
+
+    [Fact]
+    public void Names_is_the_default_style_and_opens_from_the_names_row()
+    {
+        var bar = DesktopBarGeometry.Compute(Area, 3, 1.5);
+        Assert.Equal(DesktopBarStyle.Names, bar.Style);
+        Assert.True(bar.ShowsNames);
+        Assert.Equal(bar.CollapsedHeight, bar.RevealHeight);
+        Assert.Equal(DesktopBarStyle.Names, new DesktopBarState(["桌面 1", "桌面 2"], 0).Style);
+    }
+
+    [Fact]
+    public void Hidden_bar_gives_windows_the_whole_screen_and_opens_from_a_thin_strip_at_the_top_edge()
+    {
+        var bar = DesktopBarGeometry.Compute(Area, 1, 1.5, style: DesktopBarStyle.Hidden);
+        Assert.False(bar.ShowsNames);
+        Assert.Equal(0, bar.CollapsedHeight);
+        Assert.Equal(Area, bar.ContentArea); // 窗口区域占满整块屏
+        Assert.Equal(DesktopBarGeometry.RevealDip * 1.5, bar.RevealHeight, 6);
+
+        // 收起时只有顶边上很窄一条：碰到顶边才展开，指着最上面一排窗口不会误开
+        Assert.True(bar.Contains(Area.CenterX, Area.Top, 0));
+        Assert.True(bar.Contains(Area.CenterX, Area.Top + 4, 0));
+        Assert.False(bar.Contains(Area.CenterX, Area.Top + 5, 0));
+        Assert.True(bar.Contains(Area.CenterX, bar.Thumbs[0].Bottom + 1, 1)); // 展开后是整条
+
+        // 收起时看不见，什么也点不到；展开后与平常一样能点「+」和缩略图
+        Assert.Equal(DesktopBarHit.Nothing, bar.Hit(bar.AddPill.CenterX, bar.AddPill.CenterY, 0));
+        Assert.Equal(DesktopBarHit.Nothing, bar.Hit(bar.Pills[0].CenterX, bar.Pills[0].CenterY, 0.4));
+        Assert.Equal(DesktopBarPart.Add, bar.Hit(bar.AddTile.CenterX, bar.AddTile.CenterY, 1).Part);
+        Assert.Equal(new DesktopBarHit(DesktopBarPart.Desktop, 0), bar.Hit(bar.Thumbs[0].CenterX, bar.Thumbs[0].CenterY, 1));
+        var only = bar.RemoveButton(0);
+        Assert.Equal(DesktopBarPart.Desktop, bar.Hit(only.CenterX, only.CenterY, 1).Part); // 唯一的桌面不能删
+
+        // 缩略图从顶边长下来；窗口区域从整块屏往下缩到整条下面（底边不动）
+        Assert.Equal(Area.Top, bar.ThumbRect(0, 0).CenterY, 6);
+        var whole = bar.MapContent(bar.ContentArea, 1);
+        Assert.Equal(bar.ExpandedContentArea.Top, whole.Top, 6);
+        Assert.Equal(Area.Bottom, whole.Bottom, 6);
+    }
+
+    [Fact]
+    public void Expanded_bar_keeps_windows_below_the_whole_bar_and_is_always_hit_by_thumbnails()
+    {
+        var bar = DesktopBarGeometry.Compute(Area, 3, 1.5, style: DesktopBarStyle.Expanded);
+        Assert.False(bar.ShowsNames);
+        Assert.Equal(bar.ExpandedHeight, bar.CollapsedHeight, 6);
+        Assert.Equal(bar.ExpandedContentArea, bar.ContentArea);
+        var tile = new RectD(400, 600, 800, 500);
+        AssertClose(tile, bar.MapContent(tile, 1)); // 窗口不随桌面条展开往下缩
+
+        // 不用先把指针移上去：缩略图、「+」、桌面名旁的「×」一直能点
+        Assert.Equal(new DesktopBarHit(DesktopBarPart.Desktop, 2), bar.Hit(bar.Thumbs[2].CenterX, bar.Thumbs[2].CenterY, 0));
+        Assert.Equal(DesktopBarPart.Add, bar.Hit(bar.AddTile.CenterX, bar.AddTile.CenterY, 0).Part);
+        var x = bar.RemoveButton(1);
+        Assert.Equal(new DesktopBarHit(DesktopBarPart.Remove, 1), bar.Hit(x.CenterX, x.CenterY, 0));
+        Assert.True(bar.Contains(bar.Thumbs[0].CenterX, bar.Labels[0].Bottom - 1, 0));
+
+        // 随总览展开，缩略图从各自中间等比长大
+        for (int i = 0; i < 3; i++)
+        {
+            Assert.Equal(bar.Thumbs[i].CenterX, bar.ThumbRect(i, 0).CenterX, 6);
+            Assert.Equal(bar.Thumbs[i].CenterY, bar.ThumbRect(i, 0).CenterY, 6);
+        }
+    }
+
+    [Theory]
+    [InlineData(DesktopBarStyle.Expanded)]
+    [InlineData(DesktopBarStyle.Hidden)]
+    public void Windows_tile_below_the_bar_and_move_only_when_it_is_revealed(DesktopBarStyle style)
+    {
+        var windows = new[] { new OverviewWindow(1, "a", new RectD(100, 100, 800, 600), false, true, 0, "p") };
+        var bar = DesktopBarGeometry.Compute(Area, style == DesktopBarStyle.Hidden ? 1 : 3, 1.5, style: style);
+        var scene = OverviewScene.Build(windows, [new OverviewArea(Area, 1.5, bar)]);
+        Assert.True(scene.Slots[0].Tile.Top >= bar.ContentArea.Top);
+        if (style == DesktopBarStyle.Expanded)
+            AssertClose(scene.Tile(0, 0), scene.Tile(0, 1)); // 一直展开：窗口一开始就排在整条下面，不再挪
+        else
+            Assert.True(scene.Tile(0, 1).Top > scene.Tile(0, 0).Top); // 收在顶边：指针碰到顶边展开时往下让位
+    }
+
+    private static OverviewController Styled(DesktopBarStyle style, params string[] names)
+    {
+        var c = new OverviewController(new FakeHost(), () => new OverviewConfig());
+        c.SetDesktops(new DesktopBarState(names, 0, style));
+        c.Open(0);
+        c.OnShown(0);
+        return c;
+    }
+
+    [Fact]
+    public void Expanded_bar_opens_and_closes_with_the_overview_and_ignores_hover()
+    {
+        var c = Styled(DesktopBarStyle.Expanded, "桌面 1", "桌面 2");
+        var opening = c.Sample(60_000);
+        Assert.InRange(opening.Progress, 0.01, 0.99);
+        Assert.Equal(opening.Progress, opening.BarExpansion, 6); // 跟着总览一起展开（手势里也跟手）
+        Assert.True(opening.BarPinned);
+        Assert.Equal(0, opening.BarReveal);
+
+        long t = 2_000_000;
+        var open = c.Sample(t);
+        Assert.Equal(1, open.BarExpansion, 3);
+        Assert.Equal(1, c.BarExpansionAt(t), 3);
+        Assert.True(open.CardsClickable(-1, OverviewMode.All)); // 标题、关闭按钮、中键关窗照常
+        Assert.True(open.LabelsShown(-1, OverviewMode.All));
+        Assert.False(c.BarOpening); // 只有收在顶边的要另按整条算；一直展开的整条本来就一直算
+
+        c.SetBarHovered(false, t); // 指针离开也不收起
+        c.SetBarHovered(true, t + 1);
+        Assert.Equal(1, c.Sample(t + 2_000_000).BarExpansion, 3);
+
+        c.Close(null, t + 2_000_000);
+        var closing = c.Sample(t + 2_060_000);
+        Assert.InRange(closing.Progress, 0.01, 0.99);
+        Assert.Equal(closing.Progress, closing.BarExpansion, 6); // 跟着总览一起收起
+    }
+
+    [Fact]
+    public void Expanded_bar_lets_a_desktop_be_dragged_without_hovering_first()
+    {
+        var c = Styled(DesktopBarStyle.Expanded, "桌面 1", "桌面 2", "桌面 3");
+        long t = 2_000_000;
+        c.Sample(t);
+        var thumb = DesktopBarGeometry.Compute(Area, 3, 1.5, style: DesktopBarStyle.Expanded).Thumbs[0];
+        Assert.True(c.BeginDesktopDrag(0, thumb.CenterX, thumb.CenterY, thumb, t));
+    }
+
+    [Fact]
+    public void Hidden_bar_opens_on_hover_and_then_counts_as_the_whole_bar()
+    {
+        var c = Styled(DesktopBarStyle.Hidden, "桌面 1");
+        long t = 2_000_000;
+        var open = c.Sample(t);
+        Assert.Equal(0, open.BarExpansion, 6);
+        Assert.False(open.BarPinned);
+        Assert.True(open.CardsClickable(-1, OverviewMode.All));
+        Assert.False(c.BarOpening);
+
+        c.SetBarHovered(true, t);
+        Assert.True(c.BarOpening); // 刚开始展开就按整条算：指针跟着往下移不会又收回去
+        var expanded = c.Sample(t + 2_000_000);
+        Assert.Equal(1, expanded.BarExpansion, 3);
+        Assert.Equal(1, expanded.BarReveal, 3);
+        Assert.False(expanded.CardsClickable(-1, OverviewMode.All)); // 窗口区域让位时不能点卡片关窗（与平常一样）
+
+        c.SetBarHovered(false, t + 2_000_000);
+        Assert.False(c.BarOpening);
+        Assert.Equal(0, c.Sample(t + 4_000_000).BarExpansion, 3);
     }
 }

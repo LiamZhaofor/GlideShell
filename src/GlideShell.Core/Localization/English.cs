@@ -298,6 +298,9 @@ internal static class English
             "With the overview closed, swiping down on the touchpad or dragging down with the mouse button held tiles only the current app's windows (like App Exposé on a Mac). Up always shows all windows",
         ["同一程序的窗口排在一起"] = "Group windows by app",
         ["默认按窗口原来的位置就近排"] = "By default, windows are placed near where they are on screen",
+        ["一直显示各桌面的缩略图"] = "Always show desktop previews",
+        ["顶部的桌面条一直展开，不用把指针移上去；窗口排在它下面。只有一个桌面时桌面条仍收在顶边，指针碰到顶边才出来"] =
+            "The desktop strip at the top stays expanded, so you don't have to point at it, and windows are arranged below it. With only one desktop the strip stays tucked away until the pointer touches the top edge",
         ["背景变暗"] = "Dim background",
         ["总览展开后桌面背景暗多少"] = "How much the desktop background darkens when the overview is open",
         ["窗口圆角"] = "Window corner radius",
@@ -448,11 +451,14 @@ internal static class English
         ["关闭窗口"] = "Close the window",
         ["不做什么"] = "Nothing",
         ["关闭按钮"] = "Close button",
-        ["指针停在窗口上时显示的「×」放在哪个角"] = "Which corner the \"×\" appears in when the pointer rests on a window",
+        ["指针停在窗口上时显示的「×」放在哪个角。选「不显示」时，顶部桌面名旁边删桌面的「×」也不显示"] =
+            "Which corner the \"×\" appears in when the pointer rests on a window. With \"Hidden\", the \"×\" next to a desktop's name at the top (which removes the desktop) is hidden too",
         ["中键点窗口"] = "Middle-click a window",
-        ["在总览里用鼠标中键点窗口（和浏览器里中键关标签页一样）"] = "Middle-clicking a window in the overview (like middle-clicking a browser tab to close it)",
+        ["在总览里用鼠标中键点窗口（和浏览器里中键关标签页一样）。选「关闭窗口」时，中键点顶部的桌面会删除那个桌面，窗口并入旁边的桌面"] =
+            "Middle-clicking a window in the overview (like middle-clicking a browser tab to close it). With \"Close the window\", middle-clicking a desktop at the top removes that desktop and moves its windows to the desktop next to it",
         ["右键点窗口"] = "Right-click a window",
-        ["在总览里用鼠标右键点窗口（后台程序栏上的右键照常弹托盘菜单）"] = "Right-clicking a window in the overview (right-clicking the background apps bar still opens tray menus)",
+        ["在总览里用鼠标右键点窗口（后台程序栏上的右键照常弹托盘菜单）。选「关闭窗口」时，右键点顶部的桌面也会删除它"] =
+            "Right-clicking a window in the overview (right-clicking the background apps bar still opens tray menus). With \"Close the window\", right-clicking a desktop at the top removes it too",
         ["单击"] = "Click",
         ["中键点桌面"] = "Middle-click the desktop",
         ["在桌面（壁纸）上点一下中键做什么（像 Mac 的「点按墙纸显示桌面」）。点在别的程序上，中键照常"] = "What a middle click on the desktop (wallpaper) does (like \"Click wallpaper to reveal desktop\" on a Mac). Middle clicks on other apps work as usual",

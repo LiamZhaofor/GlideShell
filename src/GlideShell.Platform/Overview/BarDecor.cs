@@ -13,6 +13,7 @@ namespace GlideShell.Platform.Overview;
 /// 「+」从小圆块长成与缩略图同高的方块。随总览展开进度淡入、随放大进入别的桌面淡出。
 /// 收起时当前 / 悬停桌面名底下是毛玻璃（模糊的壁纸，<see cref="GlassPatch"/>，在桌面条装饰下面单独一支）上叠很淡的白色与描边（Windows 11 Fluent 的半透明填充），
 /// 不是不透明的灰块。
+/// 收在顶边、一直展开的桌面条（<see cref="DesktopBarStyle"/>）没有收起时那一排：名字在缩略图下面随展开淡入，没有名字底下的块和小「+」。
 /// 线程：Prepare / SetState / HideAll 在 UI 线程；<see cref="Apply"/> 在渲染线程。
 /// </summary>
 internal sealed unsafe class BarDecor
@@ -73,6 +74,15 @@ internal sealed unsafe class BarDecor
 
     private double Dpi => _monitor.DpiScale;
 
+    private volatile bool _removeShown = true;
+
+    /// <summary>悬停桌面时画不画名字右端的「×」（UI 线程设；关闭按钮选了「不显示」时不画，#14）。</summary>
+    public bool RemoveShown
+    {
+        get => _removeShown;
+        set => _removeShown = value;
+    }
+
     /// <summary>UI 线程：本次会话的桌面条（null = 没有桌面条）。<paramref name="thumbRadiusDip"/> 是桌面缩略图的圆角，高亮框与它同心。</summary>
     public void Prepare(DesktopBarGeometry? geometry, DesktopState state, double thumbRadiusDip = 0)
     {
@@ -122,12 +132,14 @@ internal sealed unsafe class BarDecor
         for (int i = 0; i < state.Count; i++)
         {
             var d = _desktops[i];
-            if (d.Glass is { } old && old.Rect != geometry.Pills[i])
+            // 毛玻璃只垫在收起时那一排桌面名底下：收在顶边、一直展开时不画那一排，也就不建（每块都是一个模糊的壁纸缩略图）
+            if (d.Glass is { } old && (!geometry.ShowsNames || old.Rect != geometry.Pills[i]))
             {
                 lock (backend.Gate) old.Remove(_glassBranch.Root);
                 d.Glass = null;
             }
-            d.Glass ??= GlassPatch.Create(backend, _glassBranch.Root, _overlay, geometry.Pills[i], geometry.Area, pillR, GlassSigmaDip * dpi, black);
+            if (geometry.ShowsNames)
+                d.Glass ??= GlassPatch.Create(backend, _glassBranch.Root, _overlay, geometry.Pills[i], geometry.Area, pillR, GlassSigmaDip * dpi, black);
             int max = Math.Max(20, (int)Math.Round(geometry.Labels[i].Width - 2 * removeW));
             if (d.Name != state.Names[i] || d.NameMax != max) d.TextW = 0;
             d.Name = state.Names[i];
@@ -200,6 +212,10 @@ internal sealed unsafe class BarDecor
         var origin = g.Area;
         var drag = frame.DesktopDrag;
         double dpi = Dpi;
+        bool names = g.ShowsNames; // 收起时有那一排桌面名（收在顶边、一直展开的没有）
+        double row = names ? a * (1 - e) : 0; // 那一排名字底下的块、小「+」的不透明度
+        double nameIn = names ? 1 : OverviewVisuals.SmoothStep(0.4, 1, e); // 没有那一排时名字在缩略图下面随展开淡入
+        bool removeShown = _removeShown;
         lock (_res.Backend.Gate)
         {
             for (int i = 0; i < desktops.Length; i++)
@@ -218,24 +234,25 @@ internal sealed unsafe class BarDecor
                 var thumb = Local(thumbAt, origin);
                 var label = Local(labelAt, origin);
                 double hover = d.Hover * (1 - d.Current);
-                d.Glass?.Place(a * (1 - e) * Math.Max(d.Current, d.Hover), wallpaper);
-                d.CurrentPill?.Place(pill, a * (1 - e) * d.Current);
-                d.HoverPill?.Place(pill, a * (1 - e) * hover);
-                d.Edge?.Place(pill, a * (1 - e) * Math.Max(d.Current, d.Hover));
+                d.Glass?.Place(row * Math.Max(d.Current, d.Hover), wallpaper);
+                d.CurrentPill?.Place(pill, row * d.Current);
+                d.HoverPill?.Place(pill, row * hover);
+                d.Edge?.Place(pill, row * Math.Max(d.Current, d.Hover));
                 d.CurrentRing?.Place(thumb.Inflate(2 * dpi, 2 * dpi), a * e * d.Current * (1 - d.Hover));
                 d.HoverRing?.Place(thumb.Inflate(3 * dpi, 3 * dpi), a * e * d.Hover);
 
-                // 桌面名：收起时在名字条里，展开时在缩略图下面；拖动时跟着被拖的缩略图
+                // 桌面名：收起时在名字条里，展开时在缩略图下面；拖动时跟着被拖的缩略图。没有那一排时就待在缩略图下面淡入淡出
                 if (d.TextW > 0)
                 {
-                    double cx = pill.CenterX + (label.CenterX - pill.CenterX) * e, cy = pill.CenterY + (label.CenterY - pill.CenterY) * e;
+                    double k = names ? e : 1;
+                    double cx = pill.CenterX + (label.CenterX - pill.CenterX) * k, cy = pill.CenterY + (label.CenterY - pill.CenterY) * k;
                     double bright = DimName + (1 - DimName) * Math.Max(d.Current, d.Hover);
-                    Place(d.Text, cx - d.TextW / 2, cy - d.TextH / 2, a * bright, ref d.TextHidden);
+                    Place(d.Text, cx - d.TextW / 2, cy - d.TextH / 2, a * bright * nameIn, ref d.TextHidden);
                 }
 
-                // 「×」：展开后悬停的桌面名右端（最后一个桌面不能删）；排序时不显示
+                // 「×」：展开后悬停的桌面名右端（最后一个桌面不能删）；排序时、关闭按钮选了「不显示」时不显示
                 var x = Local(g.RemoveButton(i), origin);
-                double removable = drag is null && desktops.Length >= 2 ? a * e * d.Hover : 0;
+                double removable = drag is null && desktops.Length >= 2 && removeShown ? a * e * d.Hover : 0;
                 d.RemoveDisc?.Place(x, removable * d.RemoveHover);
                 Place(d.RemoveGlyph, x.Left, x.Top, removable * (0.8 + 0.2 * d.RemoveHover), ref d.GlyphHidden);
             }
@@ -245,9 +262,9 @@ internal sealed unsafe class BarDecor
             _addHover = Approach(_addHover, addHovered ? 1 : 0, dt, addHovered ? 0.05 : 0.09);
             var add = Local(RectD.Lerp(g.AddPill, g.AddTile, e), origin);
             _addBg?.Place(add, a * e * (1 - _addHover));
-            _addBgHover?.Place(add, a * _addHover);
+            _addBgHover?.Place(add, a * _addHover * (names ? 1 : e));
             double plus = a * (0.72 + 0.28 * _addHover);
-            if (_plusSmall != 0) Place(_plusSmall, add.CenterX - _plusSmallSize / 2.0, add.CenterY - _plusSmallSize / 2.0, plus * (1 - e), ref _plusSmallHidden);
+            if (_plusSmall != 0) Place(_plusSmall, add.CenterX - _plusSmallSize / 2.0, add.CenterY - _plusSmallSize / 2.0, names ? plus * (1 - e) : 0, ref _plusSmallHidden);
             if (_plusBig != 0) Place(_plusBig, add.CenterX - _plusBigSize / 2.0, add.CenterY - _plusBigSize / 2.0, plus * e, ref _plusBigHidden);
         }
         _first = false;

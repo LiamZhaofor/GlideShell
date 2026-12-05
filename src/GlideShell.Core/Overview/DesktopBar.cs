@@ -3,12 +3,31 @@ using GlideShell.Core.Motion;
 
 namespace GlideShell.Core.Overview;
 
-/// <summary>总览桌面条的内容：所有虚拟桌面的显示名（任务视图的顺序）与当前桌面。没有虚拟桌面服务时为 <see cref="Empty"/>（不显示桌面条）。</summary>
-public sealed record DesktopBarState(IReadOnlyList<string> Names, int Current)
+/// <summary>
+/// 总览桌面条的内容：所有虚拟桌面的显示名（任务视图的顺序）、当前桌面，以及这次会话桌面条的样子。
+/// 没有虚拟桌面服务时为 <see cref="Empty"/>（不显示桌面条）。
+/// </summary>
+public sealed record DesktopBarState(IReadOnlyList<string> Names, int Current, DesktopBarStyle Style = DesktopBarStyle.Names)
 {
     public static DesktopBarState Empty { get; } = new([], -1);
 
     public int Count => Names.Count;
+}
+
+/// <summary>桌面条平时的样子（打开总览时定下，这次会话里不变：中途增删桌面不改窗口区域的排版）。</summary>
+public enum DesktopBarStyle
+{
+    /// <summary>顶部一排桌面名，指针移上去展开成缩略图（macOS 调度中心；有两个以上桌面时的默认）。</summary>
+    Names,
+
+    /// <summary>
+    /// 收在屏幕顶边、平时什么也不画，窗口区域占满整块屏；指针碰到顶边（或拖着窗口往上走）才展开。
+    /// macOS 只有一个桌面时就是这样：打开总览时只有一个桌面就用它，展开后可以点「+」新建桌面（#23）。
+    /// </summary>
+    Hidden,
+
+    /// <summary>一直展开成缩略图（设置「一直显示桌面缩略图」，#15）：窗口区域排在整条下面，展开程度跟着总览的展开进度。</summary>
+    Expanded,
 }
 
 /// <summary>桌面条上指针下的东西。</summary>
@@ -150,16 +169,22 @@ public sealed class DesktopReorderMotion
 /// 一块屏上桌面条的几何（物理像素）。macOS 调度中心的样子：平时顶部一排桌面名（收起），
 /// 指针移到顶部时展开成一排桌面缩略图（壁纸 + 窗口），名字挪到缩略图下面；展开时下面的窗口区域整体往下缩，给它让位。
 /// 缩略图与工作区同宽高比，「点击后放大进入那个桌面」时从缩略图位置等比放大到整个工作区。
+/// 另外两种样子见 <see cref="DesktopBarStyle"/>：收在顶边（收起时高度为 0），一直展开（收起时就是整条）。
 /// </summary>
 public sealed class DesktopBarGeometry
 {
-    private DesktopBarGeometry(RectD area, double collapsedHeight, double expandedHeight, RectD[] thumbs, RectD[] pills, RectD[] labels,
-        RectD addTile, RectD addPill, double removeSize, double bottomInset)
+    /// <summary>收在顶边时，指针离顶边多近（DIP）就展开：推到屏幕顶上时指针停在第 0 行，这一条够了，又不会在指着最上面一排窗口时误开。</summary>
+    public const double RevealDip = 3;
+
+    private DesktopBarGeometry(RectD area, DesktopBarStyle style, double collapsedHeight, double expandedHeight, double revealHeight, RectD[] thumbs,
+        RectD[] pills, RectD[] labels, RectD addTile, RectD addPill, double removeSize, double bottomInset)
     {
         Area = area;
+        Style = style;
         BottomInset = bottomInset;
         CollapsedHeight = collapsedHeight;
         ExpandedHeight = expandedHeight;
+        RevealHeight = revealHeight;
         Thumbs = thumbs;
         Pills = pills;
         Labels = labels;
@@ -173,13 +198,23 @@ public sealed class DesktopBarGeometry
     /// <summary>这块屏的工作区（覆盖层范围）。</summary>
     public RectD Area { get; }
 
+    public DesktopBarStyle Style { get; }
+
+    /// <summary>收起时画不画顶部那一排桌面名（只有 <see cref="DesktopBarStyle.Names"/> 画）。</summary>
+    public bool ShowsNames => Style == DesktopBarStyle.Names;
+
     /// <summary>窗口区域底部给后台程序栏让出的高度（像素）。</summary>
     public double BottomInset { get; }
 
-    /// <summary>收起时顶部桌面名那一条的高度（窗口区域从它下面开始）。</summary>
+    /// <summary>
+    /// 收起时顶部桌面名那一条的高度（窗口区域从它下面开始）。收在顶边时为 0（窗口区域占满整块屏）；一直展开时等于 <see cref="ExpandedHeight"/>。
+    /// </summary>
     public double CollapsedHeight { get; }
 
     public double ExpandedHeight { get; }
+
+    /// <summary>收起时指针进入哪一条就展开（从顶边量起）：收在顶边时是顶边上很窄的一条，其余就是收起时那一条。</summary>
+    public double RevealHeight { get; }
 
     /// <summary>展开后每个桌面缩略图的位置。</summary>
     public IReadOnlyList<RectD> Thumbs { get; }
@@ -213,10 +248,11 @@ public sealed class DesktopBarGeometry
 
     /// <param name="dpiScale">1.0 = 96 DPI。</param>
     /// <param name="bottomInset">窗口区域底部给后台程序栏让出的高度（像素）。</param>
-    public static DesktopBarGeometry Compute(RectD area, int count, double dpiScale, double bottomInset = 0)
+    /// <param name="style">桌面条平时的样子；缩略图、名字、「+」展开后的位置三种都一样。</param>
+    public static DesktopBarGeometry Compute(RectD area, int count, double dpiScale, double bottomInset = 0, DesktopBarStyle style = DesktopBarStyle.Names)
     {
         double dip = dpiScale;
-        double collapsed = 44 * dip;
+        double names = 44 * dip;
         double top = 14 * dip, labelGap = 6 * dip, labelH = 22 * dip, bottom = 12 * dip, gap = 22 * dip, side = 40 * dip;
         double aspect = area.Width / Math.Max(1, area.Height);
         double thumbH = Math.Clamp(area.Height * 0.11, 64 * dip, 140 * dip);
@@ -233,6 +269,21 @@ public sealed class DesktopBarGeometry
             needW = count * thumbW + addW + count * gap;
         }
         double expanded = top + thumbH + labelGap + labelH + bottom;
+        double collapsed = style switch
+        {
+            DesktopBarStyle.Hidden => 0,
+            DesktopBarStyle.Expanded => expanded,
+            _ => names,
+        };
+        double reveal = style == DesktopBarStyle.Hidden ? RevealDip * dip : collapsed;
+        // 收起时的名字条（也是缩略图展开时长出来的起点）：名字那一排的中间；收在顶边时在顶边上（看不见），缩略图从顶边长下来；
+        // 一直展开时在缩略图中间，缩略图随总览展开从中间等比长大
+        double pillCenter = style switch
+        {
+            DesktopBarStyle.Hidden => area.Top,
+            DesktopBarStyle.Expanded => area.Top + top + thumbH / 2,
+            _ => area.Top + names / 2,
+        };
 
         var thumbs = new RectD[count];
         var pills = new RectD[count];
@@ -242,13 +293,13 @@ public sealed class DesktopBarGeometry
         for (int i = 0; i < count; i++)
         {
             thumbs[i] = new RectD(x, area.Top + top, thumbW, thumbH);
-            pills[i] = new RectD(x, area.Top + (collapsed - pillH) / 2, thumbW, pillH);
+            pills[i] = new RectD(x, pillCenter - pillH / 2, thumbW, pillH);
             labels[i] = new RectD(x, thumbs[i].Bottom + labelGap, thumbW, labelH);
             x += thumbW + gap;
         }
         var addTile = new RectD(x, area.Top + top, addW, thumbH);
-        var addPill = new RectD(addTile.CenterX - pillH / 2, area.Top + (collapsed - pillH) / 2, pillH, pillH);
-        return new DesktopBarGeometry(area, collapsed, expanded, thumbs, pills, labels, addTile, addPill, labelH, Math.Max(0, bottomInset));
+        var addPill = new RectD(addTile.CenterX - pillH / 2, pillCenter - pillH / 2, pillH, pillH);
+        return new DesktopBarGeometry(area, style, collapsed, expanded, reveal, thumbs, pills, labels, addTile, addPill, labelH, Math.Max(0, bottomInset));
     }
 
     /// <summary>展开程度 <paramref name="expansion"/>（0 收起 ~ 1 展开）下第 <paramref name="index"/> 个缩略图的位置：从桌面名的位置长出来。</summary>
@@ -316,9 +367,12 @@ public sealed class DesktopBarGeometry
             cx + (tile.Right - cx) * k, bottom - (bottom - tile.Bottom) * k);
     }
 
-    /// <summary>指针是否在桌面条范围内（收起时是桌面名那一条，展开时是整条）：进入就展开，离开就收起。</summary>
+    /// <summary>
+    /// 指针是否在桌面条范围内（收起时是桌面名那一条，收在顶边时是顶边上很窄的一条，展开时是整条）：进入就展开，离开就收起。
+    /// </summary>
     public bool Contains(double x, double y, double expansion)
-        => Area.Contains(x, y) && y < Area.Top + CollapsedHeight + (ExpandedHeight - CollapsedHeight) * Math.Clamp(expansion, 0, 1);
+        => Area.Contains(x, y) &&
+           y < Area.Top + Math.Max(RevealHeight, CollapsedHeight + (ExpandedHeight - CollapsedHeight) * Math.Clamp(expansion, 0, 1));
 
     /// <summary>指针下的桌面（-1 = 没有）：展开过半按缩略图与名字算，否则按桌面名算。</summary>
     public int HitTest(double x, double y, double expansion)
@@ -330,10 +384,12 @@ public sealed class DesktopBarGeometry
     /// <summary>
     /// 指针下的东西：桌面、末尾的「+」，以及（<paramref name="removable"/> 时）展开后桌面名右端的「×」。
     /// 「×」只在展开后、有两个以上桌面时有效（最后一个桌面不能删）。
+    /// 收在顶边、还没展开过半时什么也点不到（收起时那一排看不见）；一直展开时总按缩略图算。
     /// </summary>
     public DesktopBarHit Hit(double x, double y, double expansion, bool removable = true)
     {
-        bool expanded = expansion >= 0.5;
+        bool expanded = Style == DesktopBarStyle.Expanded || expansion >= 0.5;
+        if (!expanded && !ShowsNames) return DesktopBarHit.Nothing;
         if ((expanded ? AddTile : AddPill).Contains(x, y)) return new DesktopBarHit(DesktopBarPart.Add, -1);
         for (int i = 0; i < Count; i++)
         {

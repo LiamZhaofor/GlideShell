@@ -124,7 +124,7 @@ internal sealed partial class AppHost
         _activeMap = ActiveMap(_config);
         _router = new GestureRouter(() => _activeMap, Target, Suppressed);
         // 鼠标按键手势：按住拖动左右 = 切桌面、上下 = 总览（下拉在收起态是应用窗口视图），与触摸板共用控制器
-        _mouseRouter = new GestureRouter(() => MouseMap, Target, Suppressed);
+        _mouseRouter = new GestureRouter(() => MouseMap, MouseTarget, Suppressed);
         _recognizer = new GestureRecognizer(_config.EffectiveRecognition, OnGesture, diag: msg => Log.Info($"捏拢 / 散开：{msg}"));
 
         string? inputProblem = _simulate is null ? StartInput() : null;
@@ -215,15 +215,26 @@ internal sealed partial class AppHost
         new(MouseDragRecognizer.Fingers, GestureAxis.Horizontal, GestureAction.SwitchDesktops),
     ]);
 
-    private IGestureTarget? Target(GestureAction action) => action switch
+    private IGestureTarget? Target(GestureAction action) => Target(action, mouse: false);
+
+    /// <summary>鼠标按键手势的动作接收方：与触摸板相同，只是只有一个桌面、总览又没开着时左右拖什么也不做（#24，见 <see cref="DesktopSwipeRouting"/>）。</summary>
+    private IGestureTarget? MouseTarget(GestureAction action) => Target(action, mouse: true);
+
+    private IGestureTarget? Target(GestureAction action, bool mouse) => action switch
     {
         GestureAction.Overview => _overview,
         // 总览已展开时，切换窗口的手势改为在总览里移动选中项（之后三指下滑 / Enter 切过去）
         GestureAction.SwitchWindows => _overview.IsVisible ? _overviewBrowse : _switcher,
-        // 虚拟桌面接口自检不通过、或用户关掉了它：四指横滑交还系统（原生切桌面本身已跟手）
-        // 总览展开、有桌面条时：四指横滑在总览里预览并切到相邻桌面（不另起切桌面覆盖层，否则总览会先消失再出现）
+        // 虚拟桌面接口自检不通过、或用户关掉了它：四指横滑交还系统（原生切桌面本身已跟手）。
+        // 总览开着时一律在总览里翻页（只有一页时什么也不做）：不另起切桌面覆盖层，否则总览会先消失再出现（#24）。
+        // 触摸板这里不会因为桌面个数返回 null：ActiveMap 按它决定接管哪些系统手势
         GestureAction.SwitchDesktops when _virtualDesktops.Available && _config.Desktops.Enabled =>
-            _overview.IsVisible && _overview.Desktops.Count >= 2 ? _overview.DesktopSwipe : _desktopSwitch,
+            DesktopSwipeRouting.Choose(_overview.IsVisible, mouse, _virtualDesktops.KnownCount) switch
+            {
+                DesktopSwipeRoute.Overview => _overview.DesktopSwipe,
+                DesktopSwipeRoute.Switch => _desktopSwitch,
+                _ => null,
+            },
         GestureAction.Drag => _drag,
         GestureAction.ShowDesktop => _config.Desktops.NativeShowDesktop ? _nativeDesktop : _overview.DesktopGesture,
         _ => null,

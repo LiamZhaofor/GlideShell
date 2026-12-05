@@ -48,7 +48,8 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     private readonly SharedThumbnailSource _shared;
     private readonly VirtualDesktopService? _desktops;
     private DesktopState _barState = DesktopState.Empty; // UI 线程：本次会话桌面条上的桌面
-    private bool _barLaidOut; // UI 线程：本次会话的窗口区域给桌面条让了位（打开时有两个以上桌面）。删到只剩一个也留着桌面条
+    private bool _barLaidOut; // UI 线程：本次会话有桌面条（打开时有虚拟桌面），窗口区域按它排过版。删到只剩一个也留着桌面条
+    private DesktopBarStyle _barStyle = DesktopBarStyle.Names; // UI 线程：本次会话桌面条的样子（打开时定下；中途增删桌面不变，窗口区域不用重排）
     private List<OverviewWindow> _barWindows = []; // UI 线程：各桌面不是最小化的窗口（Z 序），放大进入后交焦点用
     private List<OverviewWindow> _allWindows = []; // UI 线程：各桌面的全部窗口（Z 序），排各桌面的页
     private Guid? _homeDesktop; // UI 线程：打开总览时所在的桌面（那一页带壁纸，本次会话不能删）
@@ -506,10 +507,12 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         _dockOverlay = cfg.TrayApps && shared is not null && decor is not null ? DockOverlay() : null;
         if (cfg.Search) _launcher.SetExtraApps(cfg.SearchExtraApps);
         if (cfg.Search) _launcher.Prebuild(); // 程序索引超过 10 分钟就在后台重建（开始菜单里装了 / 删了程序），建好顺便拆字取拼音
-        // 桌面条：有两个以上虚拟桌面才显示（每块屏一条，显示各桌面在这块屏上的样子）
+        // 桌面条（每块屏一条，显示各桌面在这块屏上的样子）：两个以上虚拟桌面时顶部一排桌面名，指针移上去展开（设置里可以一直展开，#15）；
+        // 只有一个桌面时收在顶边，窗口区域照旧占满整块屏，指针碰到顶边才展开，可以在那里新建桌面（#23）
         var desktops = _desktops is { Available: true } ? _desktops.State : DesktopState.Empty;
-        bool bar = desktops.Count >= 2 && desktops.CurrentIndex >= 0;
-        var bars = monitors.Select(m => bar ? DesktopBarGeometry.Compute(m.WorkArea, desktops.Count, m.DpiScale, DockInset(m)) : null).ToList();
+        bool bar = desktops.Count >= 1 && desktops.CurrentIndex >= 0;
+        _barStyle = desktops.Count < 2 ? DesktopBarStyle.Hidden : cfg.ExpandDesktopBar ? DesktopBarStyle.Expanded : DesktopBarStyle.Names;
+        var bars = monitors.Select(m => bar ? DesktopBarGeometry.Compute(m.WorkArea, desktops.Count, m.DpiScale, DockInset(m), _barStyle) : null).ToList();
         var areas = monitors.Select(m => new OverviewArea(m.WorkArea, m.DpiScale, bars[m.Index], DockInset(m))).ToList();
         var scene = OverviewScene.Build(windows, areas, cfg.PrimaryMonitorOnly, primary, groupByApp: cfg.GroupByApp);
         if (scene.Count > _rects.Length)
@@ -528,6 +531,7 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
                             scene.Windows[i].Overlaps(o.Monitor.WorkArea))
                 .ToList();
             o.CornerRadiusDip = cfg.CardRadius;
+            o.CloseButtonPlacement = cfg.CloseButton; // 桌面条上的「×」也看它（#14）：画桌面条之前就要定下
             int failure = o.Prepare(scene, members, shared, decor);
             if (failure != 0) _shared.Disable(failure, "总览");
         }
@@ -548,16 +552,17 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
             int failure = o.PrepareBar(bars[o.Monitor.Index], _barState, mine, foreground);
             if (failure != 0) _shared.Disable(failure, "总览桌面条");
         }
-        Controller.SetDesktops(bar ? new DesktopBarState(desktops.Names, desktops.CurrentIndex) : DesktopBarState.Empty);
+        Controller.SetDesktops(bar ? new DesktopBarState(desktops.Names, desktops.CurrentIndex, _barStyle) : DesktopBarState.Empty);
         _homeDesktop = bar ? desktops.Current : null;
         _barStateHomeIndex = bar ? desktops.CurrentIndex : -1;
-        if (bar && shared is not null)
+        // 一个桌面不分页（与没有桌面条时一样）；在桌面条上新建了桌面再按新列表分页（RefreshBar）
+        if (bar && desktops.Count >= 2 && shared is not null)
             PreparePages(desktops, desktops.CurrentIndex, new Dictionary<int, OverviewScene> { [desktops.CurrentIndex] = scene }, areas, cfg.PrimaryMonitorOnly, primary);
         _prepared = true;
         long t4 = HostClock.NowUs();
         Log.Info($"总览预热：{scene.Count} 个窗口，{monitors.Count} 块屏，耗时 {(t4 - t0) / 1000.0:F1}ms" +
                  $"（显示器 {(t1 - t0) / 1000.0:F1} / 枚举 {(t2 - t1) / 1000.0:F1} / 布局+缩略图 {(t3 - t2) / 1000.0:F1}" +
-                 (bar ? $" / 桌面条 {desktops.Count} 个桌面 {_barWindows.Count} 个窗口 {(t4 - t3) / 1000.0:F1}）" : "）"));
+                 (bar ? $" / 桌面条（{BarStyleName(_barStyle)}）{desktops.Count} 个桌面 {_barWindows.Count} 个窗口 {(t4 - t3) / 1000.0:F1}）" : "）"));
     }
 
     /// <summary>
@@ -637,17 +642,21 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         _allScene = null;
         _hoveredId = null;
         foreach (var o in _overlays) o.ReplaceScene(-1, scene);
-        if (RefreshBarThumbnails() && _shared.Get() is not null && _desktops is { } desktops)
+        if (RefreshBarThumbnails() && _desktops is { } desktops)
         {
             var state = desktops.State;
-            var cfg = _config();
-            var monitors = _overlays.Select(o => o.Monitor).ToList();
-            int primary = Math.Max(0, monitors.FindIndex(m => m.IsPrimary));
-            var areas = monitors.Select(m => new OverviewArea(m.WorkArea, m.DpiScale, DesktopBarGeometry.Compute(m.WorkArea, state.Count, m.DpiScale, DockInset(m)), DockInset(m))).ToList();
-            _allWindows = WindowCatalog.Snapshot(monitors, OwnWindows.ToHashSet(), allDesktops: true);
-            PreparePages(state, state.CurrentIndex, new Dictionary<int, OverviewScene> { [state.CurrentIndex] = scene }, areas, cfg.PrimaryMonitorOnly, primary);
             _homeDesktop = state.Current;
             _barStateHomeIndex = state.CurrentIndex;
+            if (state.Count >= 2 && _shared.Get() is not null) // 一个桌面不分页（同 PrepareScene）
+            {
+                var cfg = _config();
+                var monitors = _overlays.Select(o => o.Monitor).ToList();
+                int primary = Math.Max(0, monitors.FindIndex(m => m.IsPrimary));
+                var areas = monitors.Select(m => new OverviewArea(m.WorkArea, m.DpiScale,
+                    DesktopBarGeometry.Compute(m.WorkArea, state.Count, m.DpiScale, DockInset(m), _barStyle), DockInset(m))).ToList();
+                _allWindows = WindowCatalog.Snapshot(monitors, OwnWindows.ToHashSet(), allDesktops: true);
+                PreparePages(state, state.CurrentIndex, new Dictionary<int, OverviewScene> { [state.CurrentIndex] = scene }, areas, cfg.PrimaryMonitorOnly, primary);
+            }
         }
         ShowDock(animate: true);
         UpdateDecorations();
@@ -967,11 +976,13 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
                 break;
             case OverlayMouse.RightUp:
                 if (!_dragging && !_draggingDesktop && overlay.Dock is { } dock && dock.Contains(x, y)) ActivateDock(dock.HitTest(x, y), menu: true, (x, y));
-                else if (!_dragging && !_draggingDesktop && _config().RightClick == WindowClickAction.Close && WindowAt(overlay, x, y) is { } rightId) CloseWindow(rightId);
+                else if (!_dragging && !_draggingDesktop && _config().RightClick == WindowClickAction.Close &&
+                         !RemoveDesktopAt(overlay, x, y, "右键") && WindowAt(overlay, x, y) is { } rightId) CloseWindow(rightId);
                 break;
             case OverlayMouse.MiddleUp:
-                // #4：中键点窗口卡片关闭它（和浏览器里中键关标签页一样）；后台程序栏上不处理
-                if (!_dragging && !_draggingDesktop && _config().MiddleClick == WindowClickAction.Close && WindowAt(overlay, x, y) is { } middleId) CloseWindow(middleId);
+                // #4：中键点窗口卡片关闭它（和浏览器里中键关标签页一样）；点桌面条上的桌面删除那个桌面（#14）；后台程序栏上不处理
+                if (!_dragging && !_draggingDesktop && _config().MiddleClick == WindowClickAction.Close &&
+                    !RemoveDesktopAt(overlay, x, y, "中键") && WindowAt(overlay, x, y) is { } middleId) CloseWindow(middleId);
                 break;
         }
     }
@@ -1276,12 +1287,13 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         }
         overlay.DockHovered = false;
         if (_dockHovered >= 0) SetDockHover(-1);
-        // 桌面条：指针进入就展开，离开就收回；在条上时不选窗口
+        // 桌面条：指针进入就展开，离开就收回；在条上时不选窗口。收在顶边的桌面条已经在展开了就按展开后的整条算
+        // （一开始只有顶边上很窄的一条，指针跟着往下移到缩略图上不能又收回去，见 OverviewController.BarOpening）
         if (overlay.Bar is { } bar)
         {
             long now = HostClock.NowUs();
             double e = Controller.BarExpansionAt(now);
-            bool inBar = bar.Contains(x, y, e);
+            bool inBar = bar.Contains(x, y, Controller.BarOpening ? 1 : e);
             Controller.SetBarHovered(inBar, now);
             var hit = inBar ? BarHit(bar, x, y, e) : DesktopBarHit.Nothing;
             if (hit != _barHovered)
@@ -1435,7 +1447,37 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         WatchClose(id, session, deadline, fastUntil, cloakBefore);
     });
 
-    private static DesktopBarHit BarHit(DesktopBarGeometry bar, double x, double y, double expansion) => bar.Hit(x, y, expansion);
+    /// <summary>日志里桌面条样子的说法。</summary>
+    private static string BarStyleName(DesktopBarStyle style) => style switch
+    {
+        DesktopBarStyle.Hidden => "收在顶边",
+        DesktopBarStyle.Expanded => "一直展开",
+        _ => "桌面名",
+    };
+
+    /// <summary>桌面条上指针下的东西；关闭按钮选了「不显示」时桌面名右端没有「×」（#14），那里算桌面本身。</summary>
+    private DesktopBarHit BarHit(DesktopBarGeometry bar, double x, double y, double expansion)
+        => bar.Hit(x, y, expansion, removable: _config().CloseButton != CloseButtonPlacement.Hidden);
+
+    /// <summary>
+    /// 中键 / 右键点在桌面条上（UI 线程，#14）：点中某个桌面就删除它，和点它的「×」一样（窗口并入旁边的桌面；最后一个桌面不能删）。
+    /// 只在展开落定、没有在翻页 / 放大进入 / 拖动时算。返回指针在不在桌面条上（在的话这一下不再当成点窗口）。
+    /// </summary>
+    private bool RemoveDesktopAt(OverlayWindow overlay, double x, double y, string button)
+    {
+        if (overlay.Bar is not { } bar || Controller.Mode != OverviewMode.All) return false;
+        long now = HostClock.NowUs();
+        double e = Controller.BarExpansionAt(now);
+        if (!bar.Contains(x, y, e)) return false;
+        var hit = bar.Hit(x, y, e, removable: false);
+        if (hit.Part == DesktopBarPart.Desktop && hit.Index < _barState.Count && _barState.Count >= 2 && Controller.IsSettledOpen &&
+            !Controller.IsDesktopDragging)
+        {
+            Log.Info($"总览桌面条：{button}点了桌面 {hit.Index + 1}「{_barState.Names[hit.Index]}」，删除");
+            RemoveDesktop(hit.Index);
+        }
+        return true;
+    }
 
     /// <summary>桌面条末尾的「+」：新建桌面（加在最后、不切过去），桌面条随之多一个缩略图。</summary>
     private void AddDesktop()
@@ -1482,8 +1524,9 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
     }
 
     /// <summary>
-    /// 桌面增删后：按最新的桌面列表重新准备桌面条与各页（窗口区域不动）。
+    /// 桌面增删后：按最新的桌面列表重新准备桌面条与各页（窗口区域不动，桌面条还是打开时的样子）。
     /// 删到只剩一个桌面时桌面条留着（那一个桌面加「+」，没有「×」），否则删掉的桌面会一直留在条上（#16）。
+    /// 打开时只有一个桌面（收在顶边、不分页），在桌面条上新建了桌面：从这时起分页（#23）。
     /// </summary>
     private void RefreshBar()
     {
@@ -1501,23 +1544,30 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
             int before = id is { } d ? old.Desktops.ToList().IndexOf(d) : -1, after = id is { } e ? state.Desktops.ToList().IndexOf(e) : -1;
             if (before >= 0 && before < oldPages.Count && after >= 0) keep[after] = oldPages[before];
         }
+        // 还没分过页（打开时只有一个桌面）：此刻的场景就是起始页。仍只有一个桌面时照旧不分页
+        if (oldPages.Count == 0 && home >= 0 && state.Count >= 2) keep[home] = Controller.Scene;
         var monitors = _overlays.Select(o => o.Monitor).ToList();
         _allWindows = WindowCatalog.Snapshot(monitors, OwnWindows.ToHashSet(), allDesktops: true);
         if (keep.ContainsKey(home) && _shared.Get() is not null)
         {
             var cfg = _config();
             int primary = Math.Max(0, monitors.FindIndex(m => m.IsPrimary));
-            var areas = monitors.Select(m => new OverviewArea(m.WorkArea, m.DpiScale, DesktopBarGeometry.Compute(m.WorkArea, state.Count, m.DpiScale, DockInset(m)), DockInset(m))).ToList();
+            var areas = monitors.Select(m => new OverviewArea(m.WorkArea, m.DpiScale,
+                DesktopBarGeometry.Compute(m.WorkArea, state.Count, m.DpiScale, DockInset(m), _barStyle), DockInset(m))).ToList();
             PreparePages(state, home, keep, areas, cfg.PrimaryMonitorOnly, primary);
-            foreach (var o in _overlays) o.SetCurrentPage(state.CurrentIndex);
-            Controller.SetPages(Controller.Pages, state.CurrentIndex);
+            // 建页失败（共享缩略图出错）时 PreparePages 不换页：打开时没分页的就照旧不分页，不能拿空的页表把场景换成空的
+            if (Controller.Pages.Count > 0)
+            {
+                foreach (var o in _overlays) o.SetCurrentPage(state.CurrentIndex);
+                Controller.SetPages(Controller.Pages, state.CurrentIndex);
+            }
         }
         _barStateHomeIndex = home;
     }
 
     /// <summary>
-    /// 按最新的桌面列表与各桌面的窗口重新准备桌面条（缩略图里的窗口跟着变）。
-    /// 窗口区域没给桌面条让位（打开时只有一个桌面）且桌面不到两个，或者一个桌面也没有时，返回 false。
+    /// 按最新的桌面列表与各桌面的窗口重新准备桌面条（缩略图里的窗口跟着变，样子是打开时定下的那种）。
+    /// 本次会话没有桌面条（打开时没有虚拟桌面）且桌面不到两个，或者一个桌面也没有时，返回 false。
     /// </summary>
     private bool RefreshBarThumbnails()
     {
@@ -1538,10 +1588,10 @@ public sealed class OverviewPresenter : IOverviewHost, IOverviewSelectionHost, I
         foreach (var o in _overlays)
         {
             var mine = _barWindows.Where(w => w.MonitorIndex == o.Monitor.Index || w.Overlaps(o.Monitor.WorkArea)).ToList();
-            int failure = o.PrepareBar(DesktopBarGeometry.Compute(o.Monitor.WorkArea, state.Count, o.Monitor.DpiScale, DockInset(o.Monitor)), state, mine, foreground);
+            int failure = o.PrepareBar(DesktopBarGeometry.Compute(o.Monitor.WorkArea, state.Count, o.Monitor.DpiScale, DockInset(o.Monitor), _barStyle), state, mine, foreground);
             if (failure != 0) _shared.Disable(failure, "总览桌面条");
         }
-        Controller.SetDesktops(new DesktopBarState(state.Names, state.CurrentIndex));
+        Controller.SetDesktops(new DesktopBarState(state.Names, state.CurrentIndex, _barStyle));
         _barHovered = DesktopBarHit.Nothing;
         UpdateDecorations();
         return true;

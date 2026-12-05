@@ -42,7 +42,7 @@ public sealed unsafe class VirtualDesktopService : IDisposable
     private nint _shell;
     private nint _manager;
     private nint _views; // IApplicationViewCollection；自检不通过时为 0（不能移动窗口）
-    private NotificationSink? _sink;
+    private volatile NotificationSink? _sink; // 工作线程写；KnownCount 在输入 / 钩子线程读
     private volatile DesktopState _state = DesktopState.Empty;
 
     private VirtualDesktopService(Action<string> log)
@@ -59,6 +59,12 @@ public sealed unsafe class VirtualDesktopService : IDisposable
     public string Status { get; private set; } = T("未启动");
 
     public DesktopState State => _state;
+
+    /// <summary>
+    /// 桌面个数，只在桌面列表随系统通知更新时给出（任务视图、Ctrl+Win+D 增删桌面后会刷新）；通知没注册上或连接断了时为 -1（不知道）。
+    /// 很廉价，输入线程、鼠标钩子线程都可以读。
+    /// </summary>
+    public int KnownCount => Available && _sink is not null ? _state.Count : -1;
 
     /// <summary>可以把窗口移到别的桌面（IApplicationViewCollection 自检通过）。</summary>
     public bool CanMoveWindows { get; private set; }

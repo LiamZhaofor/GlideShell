@@ -67,6 +67,9 @@ public sealed record SettingsModel
     public double DragAcceleration { get; init; }
     public required IReadOnlyList<string> ExcludedProcesses { get; init; }
     public bool GroupByApp { get; init; }
+
+    /// <summary>桌面条一直展开成缩略图（#15，有两个以上桌面时）。</summary>
+    public bool ExpandDesktopBar { get; init; }
     public bool TrayApps { get; init; }
     public bool Search { get; init; }
 
@@ -219,6 +222,7 @@ public sealed record SettingsModel
             ExcludedProcesses = [.. c.ExcludedProcesses],
             Autostart = autostart,
             GroupByApp = c.Overview.GroupByApp,
+            ExpandDesktopBar = c.Overview.ExpandDesktopBar,
             TrayApps = c.Overview.TrayApps,
             Search = c.Overview.Search,
             SearchHotkey = c.Overview.SearchHotkey,
@@ -314,6 +318,7 @@ public sealed record SettingsModel
             Overview = c.Overview with
             {
                 TravelMm = OverviewTravelMm, BackdropDim = BackdropDim, SharedThumbnails = SharedThumbnails, GroupByApp = GroupByApp, AppWindows = AppWindows,
+                ExpandDesktopBar = ExpandDesktopBar,
                 CardRadius = CardRadius, TrayApps = TrayApps, Search = Search, SearchHotkey = SearchHotkey, HiddenTrayApps = [.. HiddenTrayApps], SearchExtraApps = [.. SearchExtraApps],
                 CloseButton = CloseButton, MiddleClick = OverviewMiddleClick, RightClick = OverviewRightClick,
             },

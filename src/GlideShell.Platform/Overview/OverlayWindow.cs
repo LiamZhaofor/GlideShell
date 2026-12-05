@@ -153,6 +153,7 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
         if (decor is not null && _decorRoot is not null && _layer is SharedThumbnailLayer) _decor ??= new WindowDecor(decor, _decorRoot, Monitor);
         if (_decor is not null) _decor.CloseButtonPlacement = _closePlacement;
         if (decor is not null && _barDecorRoot is not null && _layer is SharedThumbnailLayer) _barDecor ??= new BarDecor(decor, _barDecorRoot, _barGlassRoot!, Handle, Monitor);
+        if (_barDecor is not null) _barDecor.RemoveShown = _closePlacement != CloseButtonPlacement.Hidden;
         if (decor is not null && _dockRoot is not null && _layer is SharedThumbnailLayer) _dockDecor ??= new DockDecor(decor, _dockRoot, _dockGlassRoot!, Handle, Monitor);
         if (decor is not null && _searchRoot is not null && _layer is SharedThumbnailLayer) _searchDecor ??= new SearchDecor(decor, _searchRoot, _searchGlassRoot!, Handle, Monitor);
         _searchDecor?.HideAll();
@@ -516,14 +517,20 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
     /// <summary>当前显示的关闭按钮（屏幕坐标，没有为 null）。</summary>
     public RectD? CloseButtonRect => _closeButton;
 
-    /// <summary>关闭按钮放在左上还是右上（#4），或不显示（#18：装饰层也不画，<see cref="SetCloseButton"/> 按 null 处理）。</summary>
+    /// <summary>
+    /// 关闭按钮放在左上还是右上（#4），或不显示（#18：装饰层也不画，<see cref="SetCloseButton"/> 按 null 处理）。
+    /// 选「不显示」时桌面条上桌面的「×」也不画（#14，与窗口同一个设置）。
+    /// </summary>
     public CloseButtonPlacement CloseButtonPlacement
     {
         get => _closePlacement;
         set
         {
+            if (value == _closePlacement) return;
             _closePlacement = value;
             if (_decor is not null) _decor.CloseButtonPlacement = value;
+            if (_barDecor is not null) _barDecor.RemoveShown = value != CloseButtonPlacement.Hidden;
+            if (Handle != 0) User32.InvalidateRect(Handle, null, 1); // GDI 退路画的桌面「×」（句柄为 0 会重画所有窗口）
         }
     }
 
@@ -961,12 +968,13 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
 
     /// <summary>
     /// 桌面条的桌面名（GDI，画在半透明的壁纸缩略图下面，跟窗口标题一样）。收起时是一排名字，当前桌面带底色；
-    /// 展开时名字在缩略图下面，当前桌面的缩略图带白框，悬停的带蓝框。
+    /// 展开时名字在缩略图下面，当前桌面的缩略图带白框，悬停的带蓝框。收在顶边的桌面条收起时什么也不画。
     /// </summary>
     private void PaintBar(nint hdc)
     {
         if (BarDecorActive) return;
         if (!_barVisible || _bar.Geometry is not { } g || g.Count != _desktops.Count) return;
+        if (!_barExpanded && !g.ShowsNames) return;
         var origin = Monitor.WorkArea;
         double dpi = Monitor.DpiScale;
         nint font = Gdi32.CreateFontW(-(int)Math.Round(13 * dpi), 0, 0, 0, Gdi32.FW_SEMIBOLD, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI");
@@ -1008,8 +1016,8 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
                     }
                 }
                 var label = Local(g.Labels[i], origin);
-                // 悬停的桌面：名字右端出现「×」（删除，窗口并入相邻桌面）；名字给它让出位置
-                bool removable = isHovered && g.Count >= 2;
+                // 悬停的桌面：名字右端出现「×」（删除，窗口并入相邻桌面）；名字给它让出位置。关闭按钮选了「不显示」就不画（#14）
+                bool removable = isHovered && g.Count >= 2 && _closePlacement != CloseButtonPlacement.Hidden;
                 var x = Local(g.RemoveButton(i), origin);
                 if (removable) label.Right = x.Left - 2;
                 Gdi32.SetTextColor(hdc, isCurrent || isHovered ? Gdi32.Rgb(240, 240, 245) : Gdi32.Rgb(185, 185, 195));

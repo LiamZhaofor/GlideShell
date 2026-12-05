@@ -171,6 +171,10 @@ public sealed partial class SettingsWindow
             Toggle("appWindowsT", () => _model.AppWindows, v => _model = _model with { AppWindows = v }), 96);
         b.Card("groupByApp", Icons.ViewAll, T("同一程序的窗口排在一起"), T("默认按窗口原来的位置就近排"),
             Toggle("groupByAppT", () => _model.GroupByApp, v => _model = _model with { GroupByApp = v }), 96);
+        b.Card("expandBar", Icons.TaskView, T("一直显示各桌面的缩略图"),
+            T("顶部的桌面条一直展开，不用把指针移上去；窗口排在它下面。只有一个桌面时桌面条仍收在顶边，指针碰到顶边才出来"),
+            Toggle("expandBarT", () => _model.ExpandDesktopBar, v => _model = _model with { ExpandDesktopBar = v }, _env.DesktopsAvailable), 96,
+            enabled: _env.DesktopsAvailable);
         b.Card("trayApps", Icons.Apps, T("底部显示后台程序"), T("托盘里的程序排在总览底部：点一下等于单击托盘图标，右键弹出托盘菜单"),
             Toggle("trayAppsT", () => _model.TrayApps, v => _model = _model with { TrayApps = v }), 96);
         if (_env.TrayApps is { } trayApps)
@@ -197,7 +201,7 @@ public sealed partial class SettingsWindow
         SliderCard(b, "corner", T("窗口圆角"), T("窗口在总览、切换条里变成卡片时的圆角，大小卡片一样圆。0 = 直角"), 0, 32, 1, v => v == 0 ? T("直角") : $"{v:0}",
             () => _model.CardRadius, v => _model = _model with { CardRadius = v }, icon: Icons.Desktop);
         var closeChoices = SettingsModel.CloseButtonChoices;
-        b.Card("closeButton", Icons.Unavailable, T("关闭按钮"), T("指针停在窗口上时显示的「×」放在哪个角"),
+        b.Card("closeButton", Icons.Unavailable, T("关闭按钮"), T("指针停在窗口上时显示的「×」放在哪个角。选「不显示」时，顶部桌面名旁边删桌面的「×」也不显示"),
             new Item(ItemKind.Dropdown, "closeButtonD")
             {
                 Options = closeChoices.Select(SettingsModel.CloseButtonLabel).ToList(),
@@ -206,14 +210,14 @@ public sealed partial class SettingsWindow
             }, 240);
         var clickChoices = SettingsModel.WindowClickChoices;
         var clickLabels = clickChoices.Select(SettingsModel.WindowClickLabel).ToList();
-        b.Card("ovMiddle", Icons.Mouse, T("中键点窗口"), T("在总览里用鼠标中键点窗口（和浏览器里中键关标签页一样）"),
+        b.Card("ovMiddle", Icons.Mouse, T("中键点窗口"), T("在总览里用鼠标中键点窗口（和浏览器里中键关标签页一样）。选「关闭窗口」时，中键点顶部的桌面会删除那个桌面，窗口并入旁边的桌面"),
             new Item(ItemKind.Dropdown, "ovMiddleD")
             {
                 Options = clickLabels,
                 Index = () => IndexOf(clickChoices, _model.OverviewMiddleClick),
                 SetIndex = k => _model = _model with { OverviewMiddleClick = clickChoices[k] },
             }, 240);
-        b.Card("ovRight", Icons.Mouse, T("右键点窗口"), T("在总览里用鼠标右键点窗口（后台程序栏上的右键照常弹托盘菜单）"),
+        b.Card("ovRight", Icons.Mouse, T("右键点窗口"), T("在总览里用鼠标右键点窗口（后台程序栏上的右键照常弹托盘菜单）。选「关闭窗口」时，右键点顶部的桌面也会删除它"),
             new Item(ItemKind.Dropdown, "ovRightD")
             {
                 Options = clickLabels,
