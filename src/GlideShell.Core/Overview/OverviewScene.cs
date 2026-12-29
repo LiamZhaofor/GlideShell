@@ -161,15 +161,16 @@ public sealed class OverviewScene
     }
 
     /// <summary>
-    /// 应用窗口视图：只平铺 <paramref name="include"/> 选中的窗口，排在 <paramref name="areas"/> 里（通常没有桌面条）；
+    /// 应用窗口视图：只平铺 <paramref name="include"/> 选中的窗口，排在 <paramref name="areas"/> 里（桌面条多半收在顶边，#26）；
     /// 其余窗口标成排除。窗口下标不变，缩略图注册可以直接沿用。前台标记交给选中窗口里最上层的非最小化窗口。
     /// <paramref name="minimizedShelf"/>：同一块屏上既有普通窗口又有最小化窗口时，最小化的缩小排在底部一排（之后补位也按这个规则）。
     /// <paramref name="animate"/>：总览已经展开、从当前平铺直接换成应用窗口视图——选中的窗口从现在的平铺位重排过去，
     /// 其余窗口在现在的平铺位淡出（都按重排进度，见 <see cref="RelayoutFrom"/>）。
     /// <paramref name="relayoutAt"/>：本场景此刻的重排进度（还在补位时 &lt; 1），「现在的平铺位」按它取，换过去时不跳。
+    /// <paramref name="barExpansion"/>：桌面条此刻的展开程度（换过去之后也从它接着走），同样是为了不跳。
     /// </summary>
     public OverviewScene Focus(Func<OverviewWindow, bool> include, IReadOnlyList<OverviewArea> areas, bool minimizedShelf = false, bool animate = false,
-        double relayoutAt = 1)
+        double relayoutAt = 1, double barExpansion = 0)
     {
         var excluded = Windows.Select(w => !include(w)).ToArray();
         var windows = Windows.ToArray();
@@ -185,8 +186,11 @@ public sealed class OverviewScene
         }
         var context = _context with { Areas = areas, MinimizedShelf = minimizedShelf };
         var hidden = _removed.Zip(excluded, (r, e) => r || e).ToArray();
-        var from = animate ? Enumerable.Range(0, Count).Select(i => IsPresent(i) ? (RectD?)Tile(i, 0, relayoutAt) : null).ToArray() : null;
         var (slots, bars) = Arrange(windows, hidden, context, [.. Slots], new DesktopBarGeometry?[Count]);
+        // 其他程序的窗口（排除的）按画面上的位置记：它们淡出时不随桌面条动
+        var from = animate
+            ? Enumerable.Range(0, Count).Select(i => IsPresent(i) ? (RectD?)Unmap(bars[i], Tile(i, barExpansion, relayoutAt), barExpansion) : null).ToArray()
+            : null;
         return new OverviewScene(windows, slots, bars, context, (bool[])_removed.Clone(), from, excluded);
     }
 
@@ -213,17 +217,41 @@ public sealed class OverviewScene
     /// <summary>
     /// 从应用窗口视图 <paramref name="app"/>（由本场景 <see cref="Focus"/> 而来）回到本场景：应用窗口视图里的窗口从那里的平铺位重排回来，
     /// 其他程序的窗口在自己的平铺位淡入（<see cref="IsEntering"/>）。应用窗口视图里关掉的窗口仍标成移走，其余窗口重新排版。
-    /// <paramref name="relayoutAt"/>：<paramref name="app"/> 此刻的重排进度（还在补位时 &lt; 1），从那时画面上的位置重排回来。
+    /// <paramref name="relayoutAt"/>：<paramref name="app"/> 此刻的重排进度（还在补位时 &lt; 1），从那时画面上的位置重排回来；
+    /// <paramref name="barExpansion"/>：桌面条此刻的展开程度（回来之后也从它接着走）。
     /// </summary>
-    public OverviewScene ReturnFrom(OverviewScene app, double relayoutAt = 1)
+    public OverviewScene ReturnFrom(OverviewScene app, double relayoutAt = 1, double barExpansion = 0)
     {
         if (app.Count != Count) return this;
         var removed = _removed.Zip(app._removed, (a, b) => a || b).ToArray();
-        var from = Enumerable.Range(0, Count).Select(i => app.IsPresent(i) ? (RectD?)app.Tile(i, 0, relayoutAt) : null).ToArray();
         var entering = Enumerable.Range(0, Count).Select(i => !removed[i] && !_excluded[i] && !app.IsPresent(i)).ToArray();
         var (slots, bars) = Arrange(Windows, removed.Zip(_excluded, (r, e) => r || e).ToArray(), _context, [.. Slots], [.. _bars]);
+        var from = Enumerable.Range(0, Count)
+            .Select(i => app.IsPresent(i) ? (RectD?)Unmap(bars[i], app.Tile(i, barExpansion, relayoutAt), barExpansion) : null).ToArray();
         return new OverviewScene(Windows, slots, bars, _context, removed, from, _excluded, entering);
     }
+
+    /// <summary>
+    /// 换一套区域重新排版（桌面条的样子变了，窗口区域跟着变，#25）：窗口、下标、移走与排除的标记都不变。
+    /// <paramref name="animate"/>：从此刻画面上的位置（重排进度 <paramref name="relayoutAt"/>、桌面条展开 <paramref name="barExpansion"/>，
+    /// 换过之后桌面条也从这里接着走）过渡到新位置，淡入淡出接着走（同 <see cref="Without"/>）；false = 这一页不在屏幕上，直接排到新位置。
+    /// </summary>
+    public OverviewScene Rearrange(IReadOnlyList<OverviewArea> areas, double barExpansion = 0, double relayoutAt = 1, bool animate = false)
+    {
+        var context = _context with { Areas = areas };
+        if (Count == 0 || areas.Count == 0) return new OverviewScene(Windows, [.. Slots], _bars, context, _removed, null, _excluded);
+        var (slots, bars) = Arrange(Windows, _removed.Zip(_excluded, (r, e) => r || e).ToArray(), context, [.. Slots], [.. _bars]);
+        if (!animate) return new OverviewScene(Windows, slots, bars, context, _removed, null, _excluded);
+        double fade = FadeAt(relayoutAt);
+        bool fading = fade < 1;
+        var from = Enumerable.Range(0, Count)
+            .Select(i => IsPresent(i) ? Unmap(bars[i], Tile(i, barExpansion, relayoutAt), barExpansion) : fading && _excluded[i] && !_removed[i] ? _from?[i] : null)
+            .ToArray();
+        return new OverviewScene(Windows, slots, bars, context, _removed, from, _excluded, fading ? _entering : null, fading ? fade : 0);
+    }
+
+    /// <summary>画在 <paramref name="shown"/> 的窗口，按桌面条 <paramref name="bar"/>（展开 <paramref name="expansion"/>）换算回收起时的坐标。</summary>
+    private static RectD Unmap(DesktopBarGeometry? bar, RectD shown, double expansion) => bar?.UnmapContent(shown, expansion) ?? shown;
 
     /// <summary>
     /// 重排前的平铺位（没有在重排、或是新加入的窗口为 null）。应用窗口视图里其他程序的窗口：从总览直接换过来、还在那里的平铺位淡出时才有，

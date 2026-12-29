@@ -4,7 +4,7 @@ using GlideShell.Core.Motion;
 namespace GlideShell.Core.Overview;
 
 /// <summary>
-/// 总览桌面条的内容：所有虚拟桌面的显示名（任务视图的顺序）、当前桌面，以及这次会话桌面条的样子。
+/// 总览桌面条的内容：所有虚拟桌面的显示名（任务视图的顺序）、当前桌面，以及桌面条此刻的样子。
 /// 没有虚拟桌面服务时为 <see cref="Empty"/>（不显示桌面条）。
 /// </summary>
 public sealed record DesktopBarState(IReadOnlyList<string> Names, int Current, DesktopBarStyle Style = DesktopBarStyle.Names)
@@ -14,7 +14,10 @@ public sealed record DesktopBarState(IReadOnlyList<string> Names, int Current, D
     public int Count => Names.Count;
 }
 
-/// <summary>桌面条平时的样子（打开总览时定下，这次会话里不变：中途增删桌面不改窗口区域的排版）。</summary>
+/// <summary>
+/// 桌面条平时的样子（<see cref="DesktopBarStyles.For"/>）。总览开着时桌面从一个变成两个、或者删到只剩一个，样子跟着换，
+/// 窗口区域重新排版（<see cref="OverviewController.RestyleBar"/>，#25）。
+/// </summary>
 public enum DesktopBarStyle
 {
     /// <summary>顶部一排桌面名，指针移上去展开成缩略图（macOS 调度中心；有两个以上桌面时的默认）。</summary>
@@ -22,12 +25,26 @@ public enum DesktopBarStyle
 
     /// <summary>
     /// 收在屏幕顶边、平时什么也不画，窗口区域占满整块屏；指针碰到顶边（或拖着窗口往上走）才展开。
-    /// macOS 只有一个桌面时就是这样：打开总览时只有一个桌面就用它，展开后可以点「+」新建桌面（#23）。
+    /// macOS 只有一个桌面时就是这样，展开后可以点「+」新建桌面（#23）；应用窗口视图里也用它（#26）。
     /// </summary>
     Hidden,
 
     /// <summary>一直展开成缩略图（设置「一直显示桌面缩略图」，#15）：窗口区域排在整条下面，展开程度跟着总览的展开进度。</summary>
     Expanded,
+}
+
+/// <summary>桌面条用哪种样子。</summary>
+public static class DesktopBarStyles
+{
+    /// <summary>
+    /// <paramref name="count"/> 个桌面、在 <paramref name="mode"/> 里的桌面条是什么样子。
+    /// 只有一个桌面：收在顶边（#23）；设置了「一直显示各桌面的缩略图」（<paramref name="alwaysExpanded"/>）：一直展开（#15）；
+    /// 否则总览里是一排桌面名，应用窗口视图里收在顶边——平时窗口占满整块屏，指针碰到顶边才展开（#26）。
+    /// </summary>
+    public static DesktopBarStyle For(int count, bool alwaysExpanded, OverviewMode mode)
+        => count < 2 ? DesktopBarStyle.Hidden
+            : alwaysExpanded ? DesktopBarStyle.Expanded
+            : mode == OverviewMode.App ? DesktopBarStyle.Hidden : DesktopBarStyle.Names;
 }
 
 /// <summary>桌面条上指针下的东西。</summary>
@@ -365,6 +382,22 @@ public sealed class DesktopBarGeometry
         double cx = a0.CenterX, bottom = a0.Bottom;
         return RectD.FromEdges(cx + (tile.Left - cx) * k, bottom - (bottom - tile.Top) * k,
             cx + (tile.Right - cx) * k, bottom - (bottom - tile.Bottom) * k);
+    }
+
+    /// <summary>
+    /// <see cref="MapContent"/> 的逆：桌面条展开 <paramref name="expansion"/> 时画在 <paramref name="shown"/> 的窗口，收起时的坐标是多少。
+    /// 换桌面条的样子时用：新的平铺从此刻画面上的位置出发（<see cref="OverviewScene.Rearrange"/>）。
+    /// </summary>
+    public RectD UnmapContent(RectD shown, double expansion)
+    {
+        double e = Math.Clamp(expansion, 0, 1);
+        if (e <= 0) return shown;
+        var a0 = ContentArea;
+        double newTop = a0.Top + (ExpandedHeight - CollapsedHeight) * e;
+        double k = Math.Max(1e-6, (a0.Bottom - newTop) / Math.Max(1, a0.Height));
+        double cx = a0.CenterX, bottom = a0.Bottom;
+        return RectD.FromEdges(cx + (shown.Left - cx) / k, bottom - (bottom - shown.Top) / k,
+            cx + (shown.Right - cx) / k, bottom - (bottom - shown.Bottom) / k);
     }
 
     /// <summary>

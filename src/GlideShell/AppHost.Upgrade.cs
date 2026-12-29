@@ -138,7 +138,7 @@ internal sealed partial class AppHost
             AlreadyAttempted: _autoUpgradeTried == latest.Version,
             IdleMs: SystemInfo.IdleMs(),
             Interacting: interacting,
-            Fullscreen: _foreground?.IsFullscreenNow() == true));
+            Fullscreen: _foreground?.IsFullscreenNow() == true || ForegroundMonitor.ShellBusyNow())); // 别的屏上在放映 / 看视频时也不打扰
         if (decision != AutoUpgradeDecision.Now) return false;
         _autoUpgradeTried = latest.Version;
         string v = latest.Version.ToString(3);

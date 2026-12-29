@@ -154,7 +154,7 @@ internal static unsafe partial class Kernel32
 internal static unsafe partial class Shell32
 {
     // QUERY_USER_NOTIFICATION_STATE
-    public const int QUNS_BUSY = 2;                    // 全屏应用在运行，或开启了演示设置
+    public const int QUNS_BUSY = 2;                    // 任何一块屏上有全屏窗口（截图覆盖层也算），或开启了演示设置
     public const int QUNS_RUNNING_D3D_FULL_SCREEN = 3; // 独占全屏 D3D 应用
     public const int QUNS_PRESENTATION_MODE = 4;
 

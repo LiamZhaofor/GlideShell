@@ -235,6 +235,7 @@ public sealed class OverviewController : IGestureTarget
     private readonly object _gate = new();
     private readonly InteractiveTransition _transition;
     private readonly InteractiveTransition _bar = new(0, 1, 0) { Spring = new(0.28, 1.0) };
+    private readonly InteractiveTransition _barPin = new(0, 1, 1) { Spring = new(0.28, 1.0) }; // 一直展开的桌面条「长出来」的程度：会话中途才换成这个样子时从 0 走到 1，平时停在 1
     private readonly InteractiveTransition _zoom = new(0, 1, 0) { Spring = new(0.32, 1.0) };
     private volatile OverviewScene _scene = OverviewScene.Empty;
     private volatile DesktopBarState _desktops = DesktopBarState.Empty;
@@ -395,10 +396,79 @@ public sealed class OverviewController : IGestureTarget
     /// 桌面条此刻的展开程度：一直展开的样式（#15）跟着总览的展开进度走（随总览一起展开、收起，手势里也跟手），
     /// 其余样式按悬停的弹簧。
     /// </summary>
-    private double BarAt(long hostUs) => EffectiveBar(_desktops.Style, _bar.Peek(hostUs), _transition.Peek(hostUs));
+    private double BarAt(long hostUs) => EffectiveBar(_desktops.Style, _bar.Peek(hostUs), _transition.Peek(hostUs), _barPin.Peek(hostUs));
 
-    private static double EffectiveBar(DesktopBarStyle style, double hover, double progress)
-        => style == DesktopBarStyle.Expanded ? Math.Clamp(progress, 0, 1) : hover;
+    private static double EffectiveBar(DesktopBarStyle style, double hover, double progress, double pin)
+        => style == DesktopBarStyle.Expanded ? Math.Clamp(progress, 0, 1) * pin : hover;
+
+    /// <summary>
+    /// 锁内：换桌面条的内容与样子，展开程度在换的那一刻不跳。换成一直展开的：从此刻的展开程度长到整条；
+    /// 从一直展开换成另外两种：指针在桌面条上（<paramref name="hovered"/>）就先展开着，离开再收起，否则现在就收起。
+    /// </summary>
+    private void SwitchBar(DesktopBarState next, bool hovered, long hostUs)
+    {
+        var old = _desktops;
+        double shown = BarAt(hostUs);
+        if (next.Count == 0) _bar.SnapTo(0);
+        else if (old.Count == 0)
+        {
+            // 之前没有桌面条：从收起的样子开始
+            _bar.SnapTo(0);
+            if (next.Style == DesktopBarStyle.Expanded)
+            {
+                _barPin.SnapTo(0);
+                _barPin.AnimateTo(1, hostUs);
+            }
+        }
+        else if (next.Style == DesktopBarStyle.Expanded && old.Style != DesktopBarStyle.Expanded)
+        {
+            _barPin.SnapTo(shown / Math.Max(1e-3, Math.Clamp(_transition.Peek(hostUs), 0, 1)));
+            _barPin.AnimateTo(1, hostUs);
+            _bar.SnapTo(0);
+        }
+        else if (next.Style != DesktopBarStyle.Expanded && old.Style == DesktopBarStyle.Expanded)
+        {
+            _bar.SnapTo(shown);
+            _bar.AnimateTo(hovered ? 1 : 0, hostUs);
+        }
+        _desktops = next;
+    }
+
+    /// <summary>
+    /// 总览开着时桌面条该换个样子了（UI 线程，#25）：桌面从一个变成两个、或者删到只剩一个。窗口区域按 <paramref name="areas"/>（带新的桌面条几何）重新排版，
+    /// 当前页从此刻画面上的位置过渡过去，其余各页不在屏幕上、直接排好；桌面条的展开程度也从此刻接着走。
+    /// <paramref name="hovered"/>：指针此刻在桌面条上（刚点了「+」或「×」）。
+    /// 正在跟手、收起、放大进入别的桌面、拖动桌面时不换（返回 false），宿主过一会儿再试。
+    /// 各页与新的桌面列表对不上（刚增删过桌面）没有关系，宿主随后按新列表重排各页（<see cref="SetPages"/>）。
+    /// </summary>
+    public bool RestyleBar(DesktopBarState next, IReadOnlyList<OverviewArea> areas, bool hovered, long hostUs)
+    {
+        lock (_gate)
+        {
+            if (!CanRestyleBarLocked) return false;
+            var before = Scene;
+            double expansion = BarAt(hostUs);
+            var (relayout, velocity) = RelayoutMotion(hostUs);
+            SwitchBar(next, hovered, hostUs);
+            var after = before.Rearrange(areas, expansion, relayout, animate: true);
+            int current = _page;
+            var pages = _pages;
+            for (int k = 0; k < pages.Count; k++)
+                if (k != current) ReplaceScene(k, pages[k].Rearrange(areas));
+            ReplaceScene(current, after);
+            RestartRelayout(before, after, velocity, hostUs);
+            return true;
+        }
+    }
+
+    /// <summary>此刻能不能换桌面条的样子（<see cref="RestyleBar"/>）。</summary>
+    public bool CanRestyleBar
+    {
+        get { lock (_gate) return CanRestyleBarLocked; }
+    }
+
+    private bool CanRestyleBarLocked => _visible && !_tracking && !_pagerTracking && _zoomDesktop < 0 && _desktopDragSource < 0 &&
+        _mode != OverviewMode.Desktop && _transition.Target >= 1 - SettleEpsilon;
 
     /// <summary>
     /// 收在顶边的桌面条（<see cref="DesktopBarStyle.Hidden"/>）正在展开或已经展开（指针碰到过顶边）：判断指针还在不在桌面条上时按展开后的整条算，
@@ -460,7 +530,7 @@ public sealed class OverviewController : IGestureTarget
     {
         lock (_gate)
         {
-            if (!_visible || _mode != OverviewMode.All || _tracking || _pagerTracking || _zoomDesktop >= 0 || _drag != DragStage.None ||
+            if (!_visible || _mode == OverviewMode.Desktop || _tracking || _pagerTracking || _zoomDesktop >= 0 || _drag != DragStage.None ||
                 _desktopDragSource >= 0 || index < 0 || index >= _desktops.Count || thumb.IsEmpty || BarAt(hostUs) < 0.5) return false;
             if (_transition.Target < 1 - SettleEpsilon || _transition.Peek(hostUs) < 1 - 0.02) return false;
             if (_page >= 0 && Math.Abs(_pager.Peek(hostUs) - _page) > 0.01) return false;
@@ -698,22 +768,23 @@ public sealed class OverviewController : IGestureTarget
     /// 选中程序的窗口从现在的平铺位重排过去、其余淡出；之后按应用窗口视图收起（三指上滑）。
     /// 关掉的窗口还在淡出、其余窗口还在补位时也可以换：<paramref name="focused"/> 按 relayoutAt = <see cref="RelayoutAt"/>(<paramref name="hostUs"/>) 建，
     /// 从此刻画面上的位置重排过去，接着补位的势头。
+    /// <paramref name="desktops"/>：应用窗口视图里的桌面条（#26；null = 没有桌面条）。桌面条从此刻的展开程度接着走，
+    /// 所以 <paramref name="focused"/> 要按 barExpansion = <see cref="BarExpansionAt"/>(<paramref name="hostUs"/>) 建。
     /// 没有在拖动、翻页、放大进入时才换（宿主另外保证没有翻到别的桌面那一页）；返回是否换了。
     /// </summary>
-    public bool FocusApp(OverviewScene focused, long hostUs)
+    public bool FocusApp(OverviewScene focused, long hostUs, DesktopBarState? desktops = null)
     {
         lock (_gate)
         {
             if (!_visible || _tracking || _pagerTracking || _zoomDesktop >= 0 || _transition.Target < 1 - SettleEpsilon || _mode != OverviewMode.All ||
-                _drag != DragStage.None) return false;
+                _drag != DragStage.None || _desktopDragSource >= 0) return false;
             var before = Scene;
             var (_, velocity) = RelayoutMotion(hostUs);
+            SwitchBar(desktops ?? DesktopBarState.Empty, hovered: false, hostUs);
             _mode = OverviewMode.App;
             _scene = focused;
             _pages = [];
             _page = -1;
-            _desktops = DesktopBarState.Empty;
-            _bar.SnapTo(0);
             _hovered = null;
             RestartRelayout(before, focused, velocity, hostUs);
             return true;
@@ -722,16 +793,18 @@ public sealed class OverviewController : IGestureTarget
 
     /// <summary>
     /// 应用窗口视图停稳时回到窗口总览（UI 线程）：<paramref name="all"/> 是 <see cref="OverviewScene.ReturnFrom"/> 的结果
-    /// （relayoutAt = <see cref="RelayoutAt"/>(<paramref name="hostUs"/>)，同 <see cref="FocusApp"/>）。
-    /// 宿主随后重新提供桌面条与各页（<see cref="SetDesktops"/> / <see cref="SetPages"/>）。返回是否换了。
+    /// （relayoutAt = <see cref="RelayoutAt"/>(<paramref name="hostUs"/>)，barExpansion 同理，见 <see cref="FocusApp"/>）。
+    /// <paramref name="desktops"/>：总览里的桌面条（null = 不变）。宿主随后重新提供各页（<see cref="SetPages"/>）。返回是否换了。
     /// </summary>
-    public bool UnfocusApp(OverviewScene all, long hostUs)
+    public bool UnfocusApp(OverviewScene all, long hostUs, DesktopBarState? desktops = null)
     {
         lock (_gate)
         {
-            if (!_visible || _tracking || _transition.Target < 1 - SettleEpsilon || _mode != OverviewMode.App || _drag != DragStage.None) return false;
+            if (!_visible || _tracking || _zoomDesktop >= 0 || _transition.Target < 1 - SettleEpsilon || _mode != OverviewMode.App || _drag != DragStage.None ||
+                _desktopDragSource >= 0) return false;
             var before = Scene;
             var (_, velocity) = RelayoutMotion(hostUs);
+            if (desktops is not null) SwitchBar(desktops, hovered: false, hostUs);
             _mode = OverviewMode.All;
             _scene = all;
             _pages = [];
@@ -962,12 +1035,12 @@ public sealed class OverviewController : IGestureTarget
         double v0 = 0;
         if (velocity > 0 && before.Count == next.Count)
         {
-            double dot = 0, norm = 0;
+            double dot = 0, norm = 0, e = BarAt(hostUs); // 两个场景的桌面条样子可能不同（刚换过）：都按画面上的位置比
             for (int i = 0; i < next.Count; i++)
             {
                 if (!next.IsPresent(i) || !before.IsPresent(i)) continue;
                 // 画面速度：换之前 = velocity × (a1 − a0)，换之后 = v0 × (b1 − b0)
-                RectD a0 = before.Tile(i, 0, 0), a1 = before.Tile(i, 0, 1), b0 = next.Tile(i, 0, 0), b1 = next.Tile(i, 0, 1);
+                RectD a0 = before.Tile(i, e, 0), a1 = before.Tile(i, e, 1), b0 = next.Tile(i, e, 0), b1 = next.Tile(i, e, 1);
                 dot += Dot(a1, a0, b1, b0);
                 norm += Dot(b1, b0, b1, b0);
             }
@@ -1244,6 +1317,7 @@ public sealed class OverviewController : IGestureTarget
             _closeRequested = [];
             _transition.SnapTo(0);
             _bar.SnapTo(0);
+            _barPin.SnapTo(1);
         }
     }
 
@@ -1277,6 +1351,7 @@ public sealed class OverviewController : IGestureTarget
     {
         var s = _transition.Sample(hostUs);
         var bar = _bar.Sample(hostUs);
+        var pin = _barPin.Sample(hostUs);
         var zoom = _zoom.Sample(hostUs);
         var pager = _pager.Sample(hostUs);
         var relayout = _relayout.Sample(hostUs);
@@ -1350,6 +1425,7 @@ public sealed class OverviewController : IGestureTarget
                     _zoomDesktop = -1;
                     _transition.SnapTo(0);
                     _bar.SnapTo(0);
+                    _barPin.SnapTo(1);
                     _zoom.SnapTo(0);
                     _drag = DragStage.None;
                     _closedFades = [];
@@ -1366,6 +1442,7 @@ public sealed class OverviewController : IGestureTarget
                     _focusTarget = null;
                     hide = true;
                     _bar.SnapTo(0);
+                    _barPin.SnapTo(1);
                     _drag = DragStage.None;
                     _closedFades = [];
                     _closeRequested = [];
@@ -1388,7 +1465,7 @@ public sealed class OverviewController : IGestureTarget
         else if (activate) _host.Activate();
         if (reorderSettled) _host.DesktopReorderSettled();
         return new OverviewFrame(s.Value, OverviewVisuals.BackdropOpacity(s.Value), OverviewVisuals.LabelOpacity(s.Value),
-            s.Phase, visible, emphasized, EffectiveBar(barStyle, bar.Value, s.Value), zoomDesktop, zoomDesktop >= 0 ? zoom.Value : 0, _page >= 0 ? pager.Value : 0,
+            s.Phase, visible, emphasized, EffectiveBar(barStyle, bar.Value, s.Value, pin.Value), zoomDesktop, zoomDesktop >= 0 ? zoom.Value : 0, _page >= 0 ? pager.Value : 0,
             relayout.Value, dragIndex, dragRect, dragOpacity, dragReturn, desktopDrag, closed.Length > 0 ? closed : null,
             closing.Length > 0 ? closing : null, hostUs, barStyle == DesktopBarStyle.Expanded);
     }

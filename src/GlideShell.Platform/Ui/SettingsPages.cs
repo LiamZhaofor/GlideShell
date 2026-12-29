@@ -86,7 +86,7 @@ public sealed partial class SettingsWindow
         b.Section(T("常用"));
         b.Card("autostart", Icons.Power, T("开机时启动"), T("登录 Windows 后自动在后台运行"),
             Toggle("autostartT", () => _model.Autostart, v => _model = _model with { Autostart = v }), 96);
-        b.Card("fullscreen", Icons.Monitor, T("全屏时暂停"), T("游戏、视频、演示全屏时不接管手势，交给 Windows"),
+        b.Card("fullscreen", Icons.Monitor, T("全屏时暂停"), T("游戏、视频、演示占满整个屏幕（全屏或无边框全屏）时不接管手势；窗口只是最大化时照常使用"),
             Toggle("fullscreenT", () => _model.PauseInFullscreen, v => _model = _model with { PauseInFullscreen = v }), 96);
         // 标题两种语言都写：选错了语言也找得到这里
         var languages = SettingsModel.LanguageChoices;
@@ -300,7 +300,7 @@ public sealed partial class SettingsWindow
     private void ExcludedPage(PageBuilder b)
     {
         b.Paragraph(T("这些程序在前台时，GlideShell 不接管手势，交给 Windows 处理。适合远程桌面、虚拟机、自己处理手势的游戏或绘图软件。"));
-        b.Card("fullscreen2", Icons.Monitor, T("全屏时暂停"), T("游戏、视频、演示全屏时不接管手势"),
+        b.Card("fullscreen2", Icons.Monitor, T("全屏时暂停"), T("游戏、视频、演示占满整个屏幕（全屏或无边框全屏）时不接管手势；窗口只是最大化时照常使用"),
             Toggle("fullscreen2T", () => _model.PauseInFullscreen, v => _model = _model with { PauseInFullscreen = v }), 96);
 
         b.Section(T("排除的程序"));

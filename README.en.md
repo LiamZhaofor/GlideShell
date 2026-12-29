@@ -37,11 +37,11 @@ Most native Windows multi-finger gestures work as "recognize a gesture → play 
 
 ## Install
 
-Download `GlideShell-2.6.0-win-x64-Setup.exe` from [Releases](https://github.com/LiamZhaofor/GlideShell/releases) and double-click it. No unzipping, no administrator rights.
+Download `GlideShell-2.6.1-win-x64-Setup.exe` from [Releases](https://github.com/LiamZhaofor/GlideShell/releases) and double-click it. No unzipping, no administrator rights.
 
 - The app is installed to `%LOCALAPPDATA%\Programs\GlideShell`; the installer lets you choose whether to add a Start menu entry and startup at sign-in.
 - To uninstall, go to Settings → Apps → Installed apps → GlideShell → Uninstall. It also exits the app first and confirms the system gestures have been restored before removing it.
-- A `GlideShell-2.6.0-win-x64.zip` (extract it and double-click **Install.cmd**) is also available. It installs exactly the same thing, and the two paths upgrade over each other; the scripts live in `build/install.ps1` and `build/uninstall.ps1` if you'd rather not use an installer. `uninstall.ps1 -Purge` removes settings and logs as well.
+- A `GlideShell-2.6.1-win-x64.zip` (extract it and double-click **Install.cmd**) is also available. It installs exactly the same thing, and the two paths upgrade over each other; the scripts live in `build/install.ps1` and `build/uninstall.ps1` if you'd rather not use an installer. `uninstall.ps1 -Purge` removes settings and logs as well.
 - The app is not code-signed, so Windows may warn that it "can't verify the publisher" the first time it runs.
 
 Upgrading:
@@ -68,7 +68,7 @@ Once running, GlideShell sits in the notification area of the taskbar. It only t
   - Clicking the taskbar (tray, Start menu, taskbar buttons) closes the overview automatically so whatever pops up is visible.
 - **App windows view**
   - When the overview is closed, a three-finger swipe down opens the app windows view. It tiles only the current app's windows (minimized ones in a row at the bottom) and fades the rest out.
-  - A three-finger swipe up closes it, and clicking a window switches to it. This view has no desktop strip.
+  - A three-finger swipe up closes it, and clicking a window switches to it. The desktop strip is tucked away at the top edge here: touch the edge with the pointer to bring it out, and it works just as in the overview (it stays expanded if "Always show desktop previews" is on).
   - Clicking the title row under a window (app icon + title) toggles between the overview and that app's windows view without closing either.
 - **Desktop strip and paging**
   - With two or more virtual desktops, the desktop strip sits at the top. Hover to expand it into thumbnails; click another desktop to switch to it, or click the current one to close the overview. A setting ("Always show desktop previews") keeps it expanded, with the windows arranged below it.
@@ -99,7 +99,7 @@ Once running, GlideShell sits in the notification area of the taskbar. It only t
 **Tray menu**
 - Open overview; Pause (switches straight back to native Windows gestures); Settings…
 - Toggles for three-finger drag and four-finger desktop switching; sensitivity high / standard / low.
-- Apps that don't use gestures; pause in full screen; start at sign-in; open the log folder.
+- Apps that don't use gestures; pause in full screen (exclusive or borderless full screen only; maximized windows and screenshot tools don't count); start at sign-in; open the log folder.
 
 **Settings window** (tray menu → Settings…, or launch GlideShell again)
 - Looks like Windows 11 Settings: Mica background, left navigation, rounded cards, following the system light/dark theme and accent color. Changes apply immediately; there is nothing to save.

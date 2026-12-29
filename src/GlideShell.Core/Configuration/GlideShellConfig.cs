@@ -303,7 +303,7 @@ public sealed record GlideShellConfig
     /// <summary>前台是这些进程时不接管手势（进程名，不含 .exe，不区分大小写）。</summary>
     public List<string> ExcludedProcesses { get; set; } = [];
 
-    /// <summary>前台是全屏应用（游戏、演示）时不接管手势。</summary>
+    /// <summary>前台是全屏应用（独占全屏，或没有标题栏和边框、铺满整块屏的无边框全屏）时不接管手势；最大化的窗口、截图工具的覆盖层不算。</summary>
     public bool PauseInFullscreen { get; set; } = true;
 
     /// <summary>触发角：指针停在屏幕某个角上时触发的动作。</summary>

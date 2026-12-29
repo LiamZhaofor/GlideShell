@@ -260,7 +260,8 @@ internal static class English
         ["开机时启动"] = "Start at sign-in",
         ["登录 Windows 后自动在后台运行"] = "Run in the background after you sign in to Windows",
         ["全屏时暂停"] = "Pause in full screen",
-        ["游戏、视频、演示全屏时不接管手势，交给 Windows"] = "Leave gestures to Windows while a game, video or presentation is full screen",
+        ["游戏、视频、演示占满整个屏幕（全屏或无边框全屏）时不接管手势；窗口只是最大化时照常使用"] =
+            "Leave gestures alone while a game, video or presentation fills the whole screen (exclusive or borderless). Maximized windows don't count",
         ["设置窗口、托盘菜单和通知的语言。日志始终是中文"] = "Language of the settings window, tray menu and notifications. The log is always in Chinese",
         ["每个手势可以交给 GlideShell，也可以选「系统默认」留给 Windows 原来的功能。"] =
             "Each gesture can be handled by GlideShell, or set to “System default” to keep what Windows does with it.",
@@ -334,7 +335,6 @@ internal static class English
             "Rest the pointer in a screen corner to trigger it. Use the buttons in the four corners of the screen below to set them. They don't trigger while paused, in full screen, or with an excluded app in front.",
         ["这些程序在前台时，GlideShell 不接管手势，交给 Windows 处理。适合远程桌面、虚拟机、自己处理手势的游戏或绘图软件。"] =
             "While these apps are in front, GlideShell leaves gestures to Windows. Useful for remote desktop, virtual machines, and games or drawing apps that handle gestures themselves.",
-        ["游戏、视频、演示全屏时不接管手势"] = "Leave gestures alone while a game, video or presentation is full screen",
         ["还没有排除任何程序。"] = "No apps excluded yet.",
         ["移除"] = "Remove",
         ["添加"] = "Add",

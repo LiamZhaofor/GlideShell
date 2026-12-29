@@ -618,7 +618,7 @@ internal sealed unsafe partial class OverlayWindow : NativeWindow
     {
         _desktops = desktops;
         _barHovered = DesktopBarHit.Nothing;
-        if (geometry is null) _bar.HideAll(); // 总览开着时换成应用窗口视图：桌面条的缩略图要藏起来
+        if (geometry is null) _bar.HideAll(); // 显示桌面没有桌面条：缩略图要藏起来
         User32.InvalidateRect(Handle, null, 1); // 桌面增删后名字要重画
         bool shared = _layer is SharedThumbnailLayer && _shared is not null && _barRoot is not null;
         if (_barDecor is not null)

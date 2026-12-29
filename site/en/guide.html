@@ -180,6 +180,7 @@
 
       <h2 id="app-view">App windows view</h2>
       <p><strong>Swipe down with three fingers</strong> (with a mouse, <strong>hold the gesture button and drag down</strong>) when the overview isn't open: only the current app's windows are tiled (like App Exposé on a Mac), minimized windows sit in their own row at the bottom, and other apps' windows fade out in place. Swipe up with three fingers to close it, or click a window to switch to it. The "current app" is the one in the foreground; when the desktop is in front, it's the app of the topmost window.</p>
+      <p>In this view the desktop strip is tucked away at the top edge of the screen. Push the pointer to the very top to bring it out; it works just as in the overview. With "Always show desktop previews" on, it stays expanded.</p>
       <p>Swiping or dragging up opens the window overview, which always shows every app's windows. If you don't need the app windows view, turn off "Show only the current app's windows" under Settings → Overview &amp; desktops.</p>
 
       <h2 id="show-desktop">Show desktop</h2>
@@ -245,7 +246,7 @@
       <h2 id="exclude">Excluded apps and pausing</h2>
       <ul>
         <li><strong>Excluded apps</strong>: with remote desktop, virtual machines, or games and drawing apps that handle gestures themselves in front, you may prefer Windows' own gestures. Add them under Settings → Excluded apps (pick from running apps or type the process name; Remote Desktop is <code>mstsc</code>).</li>
-        <li><strong>Pause in full screen</strong>: on by default; gestures are left to Windows while a game, video or presentation is full screen.</li>
+        <li><strong>Pause in full screen</strong>: on by default; GlideShell leaves gestures alone while a game, video or presentation fills the whole screen (exclusive or borderless full screen). Maximized windows and screenshot tools don't count.</li>
         <li><strong>Pause</strong>: right-click the tray icon → Pause to hand every gesture straight back to Windows; click it again to resume.</li>
       </ul>
 
